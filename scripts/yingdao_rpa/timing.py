@@ -1,0 +1,59 @@
+"""每条命令独立的计时器，只保存数字，传输耗时不含鉴权和退避。"""
+from contextlib import contextmanager, nullcontext
+from datetime import datetime
+import time
+
+HTTP_STAGES = {
+    "/oapi/token/v2/token/create": "auth_ms",
+    "/oapi/app/open/query/list": "app_lookup_ms",
+    "/oapi/rpa/user/v1/list": "account_lookup_ms",
+    "/oapi/dispatch/v2/client/query": "robot_check_ms",
+    "/oapi/dispatch/v2/job/start": "submit_ms",
+    "/oapi/dispatch/v2/job/query": "query_ms",
+}
+
+
+def measure(client, key):
+    timer = getattr(client, "timing", None)
+    return timer.stage(key) if timer else nullcontext()
+
+
+def _duration(start, end):
+    try:
+        delta = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return round(delta.total_seconds() * 1000) if delta.total_seconds() >= 0 else None
+
+
+class Timings:
+    def __init__(self):
+        self.values = dict.fromkeys([
+            *HTTP_STAGES.values(), "other_http_ms", "config_ms", "prepare_ms",
+            "first_query_delay_ms", "poll_sleep_ms", "retry_wait_ms",
+            "http_request_count", "poll_count",
+        ], 0)
+
+    @contextmanager
+    def stage(self, key):
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            self.values[key] += (time.monotonic() - start) * 1000
+
+    def request(self, path):
+        self.values["http_request_count"] += 1
+        return self.stage(HTTP_STAGES.get(path, "other_http_ms"))
+
+    def snapshot(self, payload):
+        data = payload.get("data")
+        job = data.get("job") if isinstance(data, dict) else None
+        if not isinstance(job, dict):
+            job = {}
+        return {
+            **{k: round(v, 3) for k, v in self.values.items()},
+            "total_ms": payload["elapsed_ms"],
+            "robot_queue_ms": _duration(job.get("createTime"), job.get("startTime")),
+            "robot_run_ms": _duration(job.get("startTime"), job.get("endTime")),
+        }

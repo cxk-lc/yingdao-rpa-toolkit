@@ -37,5 +37,6 @@ def build_common() -> argparse.ArgumentParser:
     common.add_argument("--save", help="把完整 JSON 结果另存到指定文件（auth token 禁用）")
     common.add_argument("--log-file", help="把 DEBUG 级日志追加写入指定文件")
     common.add_argument("--debug", action="store_true", help="在 stderr 输出调试日志")
+    common.add_argument("--timing", action="store_true", help="在结果中附带分阶段耗时和请求次数")
     common.add_argument("--quiet", action="store_true", help="不输出 warnings")
     return common

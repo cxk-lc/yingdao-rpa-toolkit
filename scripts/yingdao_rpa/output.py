@@ -328,6 +328,8 @@ def render_text(payload: dict[str, Any]) -> str:
 def emit(payload: dict[str, Any], fmt: str = "json", save_path: str | None = None) -> None:
     if fmt == "text":
         print(render_text(payload))
+        if "timings" in payload:
+            print("timings=" + json.dumps(payload["timings"]), file=sys.stderr)
     else:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
 

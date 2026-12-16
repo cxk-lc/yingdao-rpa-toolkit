@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import time
 import urllib.parse
@@ -26,6 +27,7 @@ from .errors import (
     PollTimeoutError,
 )
 from .logging_setup import get_logger
+from .timing import Timings, measure
 from .transport import HttpTransport, RawResponse, encode_json_body
 from .utils import redact_diagnostics, redact_text, sanitize_for_preview
 
@@ -75,6 +77,7 @@ class YingDaoClient:
         sleep: Any = None,
     ) -> None:
         self.config = config
+        self.timing: Timings | None = None
         self.transport = transport or HttpTransport(config.timeout_seconds)
         self._sleep = sleep or time.sleep
         # 调用方传入的 token 优先使用；它只在内存里，不落盘、不写日志
@@ -236,13 +239,10 @@ class YingDaoClient:
             logger.debug("请求 %s %s", method.upper(), path)
             if before_send is not None:
                 before_send()
-            raw = self.transport.request(
-                method.upper(),
-                url,
-                headers=headers,
-                body=data,
-                timeout=timeout,
-            )
+            with self.timing.request(path) if self.timing else nullcontext():
+                raw = self.transport.request(
+                    method.upper(), url, headers=headers, body=data, timeout=timeout,
+                )
             logger.debug(
                 "响应 %s %s -> HTTP %s（%sms）",
                 method.upper(),
@@ -260,7 +260,8 @@ class YingDaoClient:
                     attempts_429 += 1
                     delay = self._backoff_seconds(raw, attempts_429)
                     logger.warning("触发限流（429），%.1f 秒后第 %d 次重试", delay, attempts_429)
-                    self._sleep(self._limit(delay, deadline))
+                    with measure(self, "retry_wait_ms"):
+                        self._sleep(self._limit(delay, deadline))
                     continue
                 raise ApiError(
                     payload.get("msg") or "触发接口限流（429）",

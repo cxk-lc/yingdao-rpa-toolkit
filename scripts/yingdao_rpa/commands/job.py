@@ -22,6 +22,7 @@ from ..errors import (
 )
 from ..logging_setup import get_logger
 from ..runtime import Runtime
+from ..timing import measure
 from ..scheduling import ROBOT_LIST_PATH, select_robot
 
 START_PATH = "/oapi/dispatch/v2/job/start"
@@ -86,6 +87,7 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
     start.add_argument("--run-timeout", type=int, help="运行超时（60~950400 秒，需客户端 5.10+）")
     start.add_argument("--execute-scope", choices=EXECUTE_SCOPES, help="分组执行范围 any / all")
     start.add_argument("--wait", action="store_true", help="启动后轮询到终态")
+    start.add_argument("--first-query-delay", type=int, default=0, help="启动后首次查询前等待的秒数，仅配合 --wait")
     start.add_argument("--interval", type=int, help="轮询间隔秒数，默认取配置 pollIntervalSeconds")
     start.add_argument("--max-wait", type=int, help="最长等待秒数，默认取配置 maxPollSeconds")
     start.set_defaults(handler=run_start, command="job start")
@@ -188,6 +190,11 @@ def _poll_settings(args: argparse.Namespace, config: Config) -> tuple[int, int]:
         raise ParamError(f"--interval 不能小于 5 秒，当前为：{interval}")
     if max_wait < 1:
         raise ParamError(f"--max-wait 必须大于 0 秒，当前为：{max_wait}")
+    delay = getattr(args, "first_query_delay", 0)
+    if delay < 0 or delay >= max_wait:
+        raise ParamError("--first-query-delay 应大于等于 0 并小于最大等待秒数")
+    if delay and not args.wait:
+        raise ParamError("--first-query-delay 需要同时指定 --wait")
     return interval, max_wait
 
 
@@ -263,6 +270,8 @@ def build_start_body(
 
 # ---------------------------------------------------------------- 查询与轮询
 def query_once(client: Any, job_uuid: str, *, deadline: float | None = None) -> dict[str, Any]:
+    if getattr(client, "timing", None):
+        client.timing.values["poll_count"] += 1
     payload = client.request("POST", QUERY_PATH, body={"jobUuid": job_uuid}, deadline=deadline)
     data = payload.get("data")
     if not isinstance(data, dict):
@@ -280,9 +289,14 @@ def poll_job(
     *,
     interval: int,
     max_wait: int,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] | None = None,
+    first_query_delay: int = 0,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + max_wait
+    sleep = sleep or time.sleep
+    if first_query_delay:
+        with measure(client, "first_query_delay_ms"):
+            sleep(min(first_query_delay, max(0, deadline - time.monotonic())))
     attempts = 0
     job: dict[str, Any] = {}
     while time.monotonic() < deadline:
@@ -300,7 +314,8 @@ def poll_job(
             break
         if status in TERMINAL_STATUSES:
             return job
-        sleep(min(interval, remaining))
+        with measure(client, "poll_sleep_ms"):
+            sleep(min(interval, remaining))
     raise PollTimeoutError(
         f"等待已达 {max_wait} 秒（最后状态 {job.get('status') or '未知'}）",
         data={"jobUuid": job_uuid, "job": job, "attempts": attempts},
@@ -357,7 +372,8 @@ def _preview_auto_start(base_body: dict[str, Any], runtime: Runtime) -> dict:
 def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
     # 预览与提交只构造一次，避免调度查询后重读参数文件或发现本地错误。
     interval, max_wait = _poll_settings(args, runtime.config)
-    body = build_start_body(args, runtime.config)
+    with measure(runtime.client, "prepare_ms"):
+        body = build_start_body(args, runtime.config)
     if "idempotentUuid" not in body:
         body["idempotentUuid"] = str(uuid.uuid4())
     account = body.get("accountName")
@@ -418,7 +434,10 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
         result.update(submissionStatus="submitted", jobUuid=job_uuid, idempotentFlag=data.get("idempotentFlag"))
 
         if args.wait:
-            job = poll_job(runtime.client, job_uuid, interval=interval, max_wait=max_wait)
+            job = poll_job(
+                runtime.client, job_uuid, interval=interval, max_wait=max_wait,
+                first_query_delay=getattr(args, "first_query_delay", 0),
+            )
             result["job"] = job
             _split_failure(job, job_uuid)
         return {"data": result, "meta": runtime.client.last_meta.to_dict()}

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import argparse
 import os
 import re
@@ -23,6 +24,7 @@ from .errors import ApiError, NetworkError, ParamError, ToolError
 from .logging_setup import get_logger, setup_logging
 from .output import emit, make_error, make_success, normalize_meta, now_iso
 from .runtime import Runtime
+from .timing import Timings
 from .utils import redact_diagnostics
 
 logger = get_logger("cli")
@@ -72,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     args: argparse.Namespace | None = None
     clean = redact_diagnostics
+    timing = Timings() if "--timing" in argv_list else None
 
     try:
         args = parser.parse_args(argv_list)
@@ -88,11 +91,14 @@ def main(argv: list[str] | None = None) -> int:
             level="debug" if args.debug else "warning",
             log_file=args.log_file,
         )
-        config = load_config(args)
+        with timing.stage("config_ms") if timing else nullcontext():
+            config = load_config(args)
         access_token = (args.access_token or os.environ.get("YD_ACCESS_TOKEN", "")).strip()
         if access_token:
             logger.debug("使用调用方传入的 accessToken（仅内存，不落盘）")
         client = YingDaoClient(config, access_token=access_token)
+        if timing:
+            client.timing = timing
         clean = getattr(client, "clean_diagnostics", redact_diagnostics)
         runtime = Runtime(
             config=config,
@@ -143,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
 
+    if timing:
+        payload["timings"] = timing.snapshot(payload)
     if not payload["ok"]:
         payload["error"] = clean(payload["error"])
         payload["data"] = clean(payload["data"])
