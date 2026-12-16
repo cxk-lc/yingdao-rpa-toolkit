@@ -126,6 +126,14 @@ def render_text(payload: dict[str, Any]) -> str:
     if isinstance(data, dict) and data.get("kind") == "request_preview":
         return _render_preview(data)
 
+    if command == "robot recommend":
+        selected = data.get("recommendation") or {}
+        lines = [f"只读推荐：{selected.get('accountName') or '暂无空闲机器人'}"]
+        for key, label in (("idleCandidates", "空闲"), ("busyCandidates", "忙碌")):
+            for robot in data.get(key, []):
+                lines.append(f"{label} {robot['accountName']}  近期成功 {robot['successCount']} 次")
+        return "\n".join(lines)
+
     if command == "config show":
         keys = [
             "base_url",

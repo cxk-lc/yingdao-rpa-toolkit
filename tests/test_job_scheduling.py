@@ -178,3 +178,47 @@ def test_queue_if_busy_with_group_is_rejected():
             args(robot_group_uuid="group-1", queue_if_busy=True),
             runtime(FakeClient(), dry_run=True),
         )
+
+
+@pytest.mark.parametrize("robots", [[], [BUSY], [IDLE_A, IDLE_B, BUSY]])
+def test_recommendation_has_only_read_calls(robots):
+    from yingdao_rpa.cli import build_parser
+
+    client = FakeClient(robots=robots, history_rows=[finish("r-b", "b@corp")])
+    parsed = build_parser().parse_args(["robot", "recommend", "--app-id", "app-1"])
+    preview = parsed.handler(parsed, runtime(client, dry_run=True))
+    assert preview["data"]["request"]["url"].endswith(ROBOT_LIST_PATH)
+    assert not client.calls
+    data = parsed.handler(parsed, runtime(client))["data"]
+    assert {call["path"] for call in client.calls} <= {ROBOT_LIST_PATH, JOB_LIST_PATH}
+    assert client.start_body is None
+    assert len(data["busyCandidates"]) == int(BUSY in robots)
+    if IDLE_B in robots:
+        assert data["recommendation"]["accountName"] == "b@corp"
+        assert data["recommendation"]["reason"] == "auto_most_success"
+        assert [r["successCount"] for r in data["idleCandidates"]] == [1, 0]
+    else:
+        assert data["recommendation"] is None
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("invalid", [
+    {"interval": 1, "wait": True}, {"max_wait": 0}, {"param": ["invalid"]},
+    {"param": ["x=1", "x=2"]}, {"run_timeout": 59}, {"wait_timeout_seconds": 1},
+    {"idempotent_uuid": " "}, {"idempotent_uuid": "x" * 37}, {"app_id": " "},
+    {"account_name": " "}, {"robot_group_uuid": ""}, {"params_file": "missing-file.json"},
+])
+def test_local_validation_precedes_all_network_calls(dry_run, invalid):
+    client = FakeClient(idle=[IDLE_A])
+    with pytest.raises(ParamError):
+        run_start(args(**invalid), runtime(client, dry_run=dry_run))
+    assert client.calls == []
+
+
+def test_parameter_file_validated_before_robot_lookup(tmp_path):
+    source = tmp_path / "input.json"
+    source.write_text('[{"name":" x ","value":"2"}]', encoding="utf-8")
+    client = FakeClient(robot_map={"a@corp": IDLE_A})
+    with pytest.raises(ParamError, match="重复"):
+        run_start(args(account_name="a@corp", param=["x=1"], params_file=str(source)), runtime(client))
+    assert client.calls == []

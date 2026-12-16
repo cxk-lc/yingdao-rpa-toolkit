@@ -1,7 +1,7 @@
 ---
 name: yingdao-rpa-toolkit
 displayName: 影刀RPA工具包
-description: 通过影刀开放 API 触发 RPA 应用运行并查询结果，覆盖凭据配置、授权获取 token、启动应用（支持参数、优先级、幂等 uuid、干跑预览）、按 jobUuid 查询状态与轮询到终态。当用户要「用影刀/ShadowBot 跑一个应用」「触发影刀 RPA」「看这次运行结果/输出参数」「验证影刀 API 凭据是否有效」时使用。走云端开放 API，不是本地客户端操作。
+description: 通过影刀开放 API 查询应用、机器人状态与任务、只读推荐空闲机器人，按授权触发 RPA 应用并查询结果，覆盖凭据配置、授权获取 token、启动应用（支持参数、优先级、幂等 uuid、干跑预览）、按 jobUuid 查询状态与轮询到终态。当用户要「用影刀/ShadowBot 跑一个应用」「触发影刀 RPA」「看这次运行结果/输出参数」「验证影刀 API 凭据是否有效」时使用。走云端开放 API，不是本地客户端操作。
 agent_created: true
 metadata:
   version: "0.1.2"
@@ -54,17 +54,23 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 |---|---|---|
 | 首次配置、凭据缺失、换环境 | `references/auth.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" config init` |
 | 看当前生效配置（密钥脱敏） | `references/auth.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" config show` |
-| 验证凭据、token 是否有效 | `references/auth.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" auth check` |
+| 验证 AK/SK 能否换取 token | `references/auth.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" auth check` |
 | 获取 token 并传给后续命令 | `references/auth.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" auth token`，再把 `data.access_token` 传给 `--access-token` |
 | 查某台机器人是否在线/空闲 | `references/robot-info.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" robot info --name <名称>` |
 | 查 RPA 企业账号列表 | `references/account-list.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" account list [--keyword ...]` |
 | 查应用列表 / 找 appId | `references/app-list.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" app list [--app-name ...]` |
 | 查应用运行历史 | `references/app-list.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" app runs (--app-id ... \| 时间范围)` |
 | 查机器人任务队列 / 历史 job | `references/robot-tasks.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" robot tasks [--status ...]` |
-| 启动前选机器人 / 处理忙碌 | `references/robot-scheduling.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" job start --app-id ... --auto-robot` |
+| 只看候选、推荐机器人、处理忙碌咨询 | `references/robot-scheduling.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" robot recommend --app-id ...` |
 | 触发一次应用运行 | 本文件「标准工作流」 | `"$PY" "$SKILL_DIR/scripts/yd.py" job start ...` |
 | 查某次运行的状态/输出/失败原因 | 本文件「标准工作流」 | `"$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid ...` |
 | 字段含义、退出码、JSON 结构 | `references/output-contract.md` | — |
+
+## 操作授权
+
+- 只问状态、推荐、比较、能否运行或如何排队时，仅查询。推荐需要 appId，缺少时先查应用或请用户明确。没有空闲机器人就报告现状，不能自行排队。
+- 只要预览时使用对应命令的 `--dry-run`，不做真实查询、配置写入或启动。以下示例按需选择，禁止顺序照抄执行。
+- 只有用户明确要求实际运行，且应用、目标（含同意自动选择或指定分组）、参数和执行范围都明确后，才可提交。默认目标也应在计划中说明。分组 all 需用户明确要求全组执行。指定推荐对象时用完整账号，自动选择可能因状态变化选中其他机器人。
 
 ## 标准工作流
 
@@ -101,7 +107,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 # 5. 确认后真实提交，拿 jobUuid
 "$PY" "$SKILL_DIR/scripts/yd.py" job start \
   --app-id <appId> --account-name <机器人名称> \
-  --param 月份=2026-10
+  --param 月份=2026-10 --param 页数=10:int
 
 # 6. 查结果：默认单次查询；加 --wait 轮询到终态
 "$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid <jobUuid>
@@ -113,7 +119,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 ## 关键参数
 
 - `--app-id`（别名 `--robot-uuid`）：**应用 uuid（appId）**，不是机器人 uuid。
-- `--account-name` / `--robot-group-uuid` / `--auto-robot`：三者只能选一个；都为空时用配置默认值，仍为空则本地拦截。
+- `--account-name` / `--robot-group-uuid` / `--auto-robot`：三者只能选一个；都为空时先用配置默认值，仍为空则自动选空闲机器人。
 - `--param NAME=VALUE[:TYPE]`：可重复；`TYPE` 取 `str/int/float/bool/file`，默认 `str`。
 - `--params-file`：参数 JSON（对象，或 `{name,value,type}` 数组），适合参数很多的场景。
 - `--idempotent-uuid`：不超过 36 位；网络超时重发时避免重复启动。
@@ -125,7 +131,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 - `app list`：`--app-id` / `--app-name`（模糊）/ `--owner`；`--size` 最大 100，`--all` 按页码翻页。
 - `app runs`：`--app-id` 与时间范围至少给一个；只给时间时必须同时给起止；时间跨度最多 7 天；`--all` 按 `minId` 游标翻页。
 - `robot tasks`：`--app-id`（接口字段 robotUuid）/ `--robot-client-uuid` / `--status` / 触发时间；`--all` 沿 `next`/`pre` 游标翻页。
-- `job start`：未指定 `--account-name` / `--robot-group-uuid` 时默认自动选空闲机器人；`--auto-robot` 可显式强制自动（覆盖配置默认机器人）。
+- `job start`：未指定目标且无配置默认值时自动选空闲机器人；`--auto-robot` 可显式强制自动（覆盖配置默认机器人）。
 - `job start` 自动模式：多个空闲按该应用历史成功次数最多，否则随机；`--queue-if-busy` 仅与 `--account-name` 同用。
 - `--dry-run`（全局）：只构造并输出预览，**不发请求、不写盘**；`config init --dry-run` 只显示目标路径与 `exists`，不会创建文件。
 - `--show-secrets`（全局）：仅在 `--dry-run` 预览中生效，放开密钥原文；默认掩码，非预览场景传了也不改变行为。
@@ -134,7 +140,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 1. **不得编造标识**：`appId`、`robotClientName`、`jobUuid` 必须来自用户明确提供或上游查询结果，不要猜测。
 2. **机器人名称要完整**：企业版账号形如 `ceshi1@csqy1`。用户只给前缀时，先显式 `--suffix`；否则用 `account list` 找对应 `loginAccount`，再回退配置 `enterpriseSuffix`；都没有就停下来让用户补充，**不要猜企业后缀**。
-3. **真实启动前先确认**：用户尚未在本轮明确给出「应用 + 机器人 + 参数」时，先复述计划并确认；首次执行先 `--dry-run`。
+3. **真实启动前先确认**：遵循上文「操作授权」，信息不全时先复述计划并确认；首次执行先 `--dry-run`。
 4. **忙碌不自动改派**：指定机器人非空闲时，`job start` 返回退出码 6 的 `dispatch_decision`，必须把 `idleCandidates` 给用户选择「排队」或「改派」；不得自行排队或换机器人。
 5. **两个成功要分开看**：接口是否成功看 `success`；任务是否成功看终态 `finish`。终态非 `finish` 时命令退出码为 5。
 6. **token 默认不外泄**：`auth check` 只输出脱敏 token。唯一例外是 `auth token`——它的用途就是交付完整 token，必须**直接传给下一条命令**（`--access-token` / `YD_ACCESS_TOKEN`），不得写入文件、日志或回复正文，也不得使用 `--save`。`--dry-run` 预览同样默认掩码（`secret`/`token` 类字段为 `***`，`accessKeyId` 为 `abcd****wxyz`）；只有用户明确要求核对原文时才加 `--show-secrets`。
@@ -154,21 +160,21 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 | 退出码 | 含义 |
 |---|---|
-| 0 | 成功（job 类要求终态 `finish`） |
+| 0 | 命令成功；已提交、仍在运行均不代表终态成功 |
 | 1 | 接口或业务错误 |
 | 2 | 参数或配置错误（未发请求） |
 | 3 | 鉴权失败 |
 | 4 | 网络错误、超时或轮询超时 |
 | 5 | 任务终态为 `error/stopped/skipped/cancel` |
-| 6 | 前置条件不满足（预留给重试/停止类命令） |
+| 6 | 调度前置条件不满足，按 data.reason 处理 |
 
 ## 关键事实与易错点
 
 - `job start` 的 `robotUuid` 是 **应用 uuid**（appId），不是机器人 uuid。
-- `job start` 未指定账号/分组时默认自动选机器人（走 4.4 空闲列表、4.1 近期成功次数）；指定机器人非空闲返回退出码 6 的 `dispatch_decision`，需用户选择排队或改派。
+- `job start` 未指定目标且无配置默认值才自动选机器人（走 4.4 空闲列表、4.1 近期成功次数）；指定机器人非空闲返回退出码 6 的 `dispatch_decision`，需用户选择排队或改派。
 - `robot info` 的 `accountName` 必须是完整企业账号；`status` 为 `connected/idle/allocated/running/offline`，`online` 与 `idle` 是工具补充的派生字段。
 - `robot info --name` 不带 `@` 时会先查企业账号（最多 3 页 × 100 条），匹配 `loginAccount` 的 @ 前缀或账号 `name`；多个匹配会要求改用完整 `loginAccount`。
-- `accountName` 与 `robotClientGroupUuid` 互斥；两者都缺时任务不会执行，只会排队到超时。
+- `accountName` 与 `robotClientGroupUuid` 互斥；CLI 提交前会解析目标。查候选只用 `robot recommend`，不调用启动接口。
 - 机器人 `offline` 时派发仍可能返回成功，但任务会排队，直到 `waitTimeoutSeconds` 超时。
 - 入参总长按 8000 字符本地拦截；超限请拆批，或把长文本转成 `type=file` 的 URL。
 - 官方建议轮询 30 秒一次，终态即停止；本工具默认取配置 `pollIntervalSeconds`。
@@ -182,7 +188,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 ## 当前版本边界
 
-已实现：`config init/show`、`auth check`、`auth token`、`robot info`、`robot tasks`、`account list`、`app list`、`app runs`、`job start`（含自动选机器人与忙碌决策）、`job query`。
+已实现：`config init/show`、`auth check`、`auth token`、`robot info`、`robot recommend`、`robot tasks`、`account list`、`app list`、`app runs`、`job start`（含自动选机器人与忙碌决策）、`job query`。
 未实现（后续迭代）：机器人全量列表、调度计划列表、`job retry/stop`、运行日志、文件上传、工作队列、回调、RPA 账号增删改/重置密码、HTTP 常驻服务。
 
 ## 资源索引

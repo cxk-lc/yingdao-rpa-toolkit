@@ -232,6 +232,59 @@ def _safe_successes(client: Any, app_id: str) -> tuple[dict[str, int], list[str]
         return {}, [f"查询历史成功次数失败，改按随机空闲选择：{exc.message}"]
 
 
+def _choose_idle(
+    candidates: list[dict[str, Any]],
+    warnings: list[str],
+    chooser: Callable[[list[dict[str, Any]]], dict[str, Any]],
+) -> dict[str, Any]:
+    if len(candidates) == 1:
+        selected = candidates[0]
+        return _selection(
+            selected,
+            "auto_only_idle",
+            success_count=int(selected.get("successCount") or 0),
+            idle_candidates=1,
+            warnings=warnings,
+        )
+
+    max_count = max(int(item.get("successCount") or 0) for item in candidates)
+    if max_count > 0:
+        pool = [
+            item for item in candidates if int(item.get("successCount") or 0) == max_count
+        ]
+        reason = "auto_most_success"
+    else:
+        pool = candidates
+        reason = "auto_random"
+    selected = chooser(pool)
+    return _selection(
+        selected,
+        reason,
+        success_count=int(selected.get("successCount") or 0),
+        idle_candidates=len(candidates),
+        warnings=warnings,
+    )
+
+def recommend_robot(client: Any, app_id: str) -> dict[str, Any]:
+    """只读快照，不预占机器人，也不排队或派发。"""
+    online = [
+        robot for robot in list_robots(client)
+        if robot.get("accountName") and robot.get("status") in BUSY_ONLINE_STATUSES | {IDLE}
+    ]
+    counts, warnings = _safe_successes(client, app_id) if online else ({}, [])
+    candidates = _candidates(online, counts)
+    idle = [item for item in candidates if item["status"] == IDLE]
+    busy = [item for item in candidates if item["status"] != IDLE]
+    return {
+        "kind": "robot_recommendation",
+        "appId": app_id,
+        "recommendation": _choose_idle(idle, warnings, secrets.choice) if idle else None,
+        "idleCandidates": idle,
+        "busyCandidates": busy,
+        "warnings": warnings,
+    }
+
+
 def select_robot(
     client: Any,
     app_id: str,
@@ -292,33 +345,7 @@ def select_robot(
     if idle:
         counts, warnings = _safe_successes(client, app_id)
         candidates = _candidates(idle, counts)
-        if len(candidates) == 1:
-            selected = candidates[0]
-            return _selection(
-                selected,
-                "auto_only_idle",
-                success_count=int(selected.get("successCount") or 0),
-                idle_candidates=1,
-                warnings=warnings,
-            )
-
-        max_count = max(int(item.get("successCount") or 0) for item in candidates)
-        if max_count > 0:
-            pool = [
-                item for item in candidates if int(item.get("successCount") or 0) == max_count
-            ]
-            reason = "auto_most_success"
-        else:
-            pool = candidates
-            reason = "auto_random"
-        selected = chooser(pool)
-        return _selection(
-            selected,
-            reason,
-            success_count=int(selected.get("successCount") or 0),
-            idle_candidates=len(candidates),
-            warnings=warnings,
-        )
+        return _choose_idle(candidates, warnings, chooser)
 
     all_robots = list_robots(client)
     online = [

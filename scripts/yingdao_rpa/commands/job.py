@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..config import Config
-from ..errors import JobFailedError, ParamError, PollTimeoutError
+from ..errors import JobFailedError, ParamError, PollTimeoutError, PreconditionError
 from ..logging_setup import get_logger
 from ..runtime import Runtime
 from ..scheduling import ROBOT_LIST_PATH, select_robot
@@ -99,7 +99,7 @@ def _parse_param(raw: str) -> dict[str, str]:
     name, sep, rest = raw.partition("=")
     if not sep or not name.strip():
         raise ParamError(
-            f"应用参数格式应为 NAME=VALUE[:TYPE]：{raw!r}",
+            "应用参数格式应为 NAME=VALUE[:TYPE]",
             hint='例如 --param 月份=2026-10 或 --param 页数=10:int。',
         )
     value = rest
@@ -124,7 +124,7 @@ def _load_params_file(path: str) -> list[dict[str, str]]:
         raise ParamError(f"参数文件不存在：{target}")
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ParamError(f"参数文件无法解析：{target}", hint=str(exc)) from exc
 
     if isinstance(data, dict):
@@ -134,14 +134,14 @@ def _load_params_file(path: str) -> list[dict[str, str]]:
 
     params: list[dict[str, str]] = []
     for index, item in enumerate(data):
-        if not isinstance(item, dict) or not item.get("name"):
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
             raise ParamError(f"参数文件第 {index + 1} 项缺少 name")
         value_type = str(item.get("type") or "str")
         if value_type not in PARAM_TYPES:
             raise ParamError(f"参数文件第 {index + 1} 项 type 非法：{value_type}")
         params.append(
             {
-                "name": str(item["name"]),
+                "name": item["name"].strip(),
                 "value": _stringify(item.get("value")),
                 "type": value_type,
             }
@@ -151,7 +151,7 @@ def _load_params_file(path: str) -> list[dict[str, str]]:
 
 def build_params(args: argparse.Namespace) -> list[dict[str, str]]:
     params = [_parse_param(raw) for raw in (args.param or [])]
-    if args.params_file:
+    if args.params_file is not None:
         params.extend(_load_params_file(args.params_file))
     if not params:
         return []
@@ -188,6 +188,9 @@ def _poll_settings(args: argparse.Namespace, config: Config) -> tuple[int, int]:
 
 
 def _resolve_target(args: argparse.Namespace, config: Config) -> tuple[str, str]:
+    for option, value in (("--account-name", args.account_name), ("--robot-group-uuid", args.robot_group_uuid)):
+        if value is not None and not value.strip():
+            raise ParamError(f"{option} 不能为空")
     auto = bool(getattr(args, "auto_robot", False))
     if auto:
         if args.account_name or args.robot_group_uuid:
@@ -220,13 +223,10 @@ def _resolve_target(args: argparse.Namespace, config: Config) -> tuple[str, str]
 def build_start_body(
     args: argparse.Namespace,
     config: Config,
-    *,
-    resolved_account: str | None = None,
 ) -> dict[str, Any]:
     account, group = _resolve_target(args, config)
-    if resolved_account is not None:
-        account = resolved_account
-        group = ""
+    if not args.app_id.strip():
+        raise ParamError("--app-id 不能为空")
     _check_range(args.wait_timeout_seconds, "--wait-timeout-seconds")
     _check_range(args.run_timeout, "--run-timeout")
 
@@ -236,7 +236,9 @@ def build_start_body(
     elif group:
         body["robotClientGroupUuid"] = group
 
-    if args.idempotent_uuid:
+    if args.idempotent_uuid is not None:
+        if not args.idempotent_uuid.strip():
+            raise ParamError("idempotentUuid 不能为空")
         if len(args.idempotent_uuid) > 36:
             raise ParamError("idempotentUuid 长度不能超过 36 位")
         body["idempotentUuid"] = args.idempotent_uuid
@@ -318,8 +320,7 @@ def _preview_start(body: dict[str, Any], runtime: Runtime) -> dict:
     }
 
 
-def _preview_auto_start(args: argparse.Namespace, runtime: Runtime) -> dict:
-    base_body = build_start_body(args, runtime.config, resolved_account="")
+def _preview_auto_start(base_body: dict[str, Any], runtime: Runtime) -> dict:
     followup_body = dict(base_body)
     followup_body["accountName"] = "<selected-account>"
     return {
@@ -344,8 +345,11 @@ def _preview_auto_start(args: argparse.Namespace, runtime: Runtime) -> dict:
 
 
 def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
-    account, _group = _resolve_target(args, runtime.config)
-    auto = bool(getattr(args, "auto_robot", False)) or not (account or _group)
+    # 预览与提交只构造一次，避免调度查询后重读参数文件或发现本地错误。
+    interval, max_wait = _poll_settings(args, runtime.config)
+    body = build_start_body(args, runtime.config)
+    account = body.get("accountName")
+    auto = not (account or body.get("robotClientGroupUuid"))
     queue_if_busy = bool(getattr(args, "queue_if_busy", False))
 
     if queue_if_busy:
@@ -359,8 +363,8 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
 
     if runtime.dry_run:
         if auto:
-            return _preview_auto_start(args, runtime)
-        return _preview_start(build_start_body(args, runtime.config), runtime)
+            return _preview_auto_start(body, runtime)
+        return _preview_start(body, runtime)
 
     dispatch: dict[str, Any] | None = None
     if auto:
@@ -375,11 +379,10 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
         )
         account = dispatch["accountName"]
 
-    body = build_start_body(
-        args,
-        runtime.config,
-        resolved_account=account if dispatch else None,
-    )
+    if dispatch:
+        if not account:
+            raise PreconditionError("调度结果缺少机器人账号，已停止启动")
+        body["accountName"] = account
     payload = runtime.client.request("POST", START_PATH, body=body)
     data = payload.get("data") or {}
     job_uuid = data.get("jobUuid")
@@ -398,7 +401,6 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
                 "启动成功但响应缺少 jobUuid，无法继续等待",
                 request_id=payload.get("requestId"),
             )
-        interval, max_wait = _poll_settings(args, runtime.config)
         job = poll_job(
             runtime.client,
             str(job_uuid),
@@ -412,6 +414,9 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
 
 
 def run_query(args: argparse.Namespace, runtime: Runtime) -> dict:
+    interval, max_wait = _poll_settings(args, runtime.config)
+    if not args.job_uuid.strip():
+        raise ParamError("--job-uuid 不能为空")
     if runtime.dry_run:
         return {
             "data": {
@@ -427,7 +432,6 @@ def run_query(args: argparse.Namespace, runtime: Runtime) -> dict:
         }
 
     if args.wait:
-        interval, max_wait = _poll_settings(args, runtime.config)
         job = poll_job(
             runtime.client,
             args.job_uuid,

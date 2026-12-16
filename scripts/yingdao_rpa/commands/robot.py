@@ -18,6 +18,7 @@ from ..accounts import ACCOUNT_SUFFIX_HINT, resolve_account_name
 from ..errors import ApiError, ParamError, ToolError
 from ..logging_setup import get_logger
 from ..runtime import Runtime
+from ..scheduling import ROBOT_LIST_PATH, ROBOT_PAGE_SIZE, recommend_robot
 from ..utils import parse_datetime_text
 from .account import ACCOUNT_LIST_PATH, LOOKUP_PAGE_SIZE, match_accounts, query_accounts
 from .job import APP_STATUS_CODES, APP_STATUS_NAMES
@@ -54,6 +55,10 @@ logger = get_logger("robot")
 def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
     parser = subparsers.add_parser("robot", help="机器人")
     actions = parser.add_subparsers(dest="robot_action", required=True, metavar="<动作>")
+
+    recommend = actions.add_parser("recommend", parents=[common], help="只读推荐空闲机器人，不启动应用")
+    recommend.add_argument("--app-id", required=True, help="用于统计近期成功次数的应用 uuid")
+    recommend.set_defaults(handler=run_recommend, command="robot recommend")
 
     info = actions.add_parser("info", parents=[common], help="按名称或 uuid 查询机器人状态")
     target = info.add_mutually_exclusive_group(required=True)
@@ -94,6 +99,25 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
     )
     tasks.add_argument("--query-api", action="store_true", help="查询控制台 API 执行记录列表")
     tasks.set_defaults(handler=run_tasks, command="robot tasks")
+
+
+def run_recommend(args: argparse.Namespace, runtime: Runtime) -> dict:
+    app_id = args.app_id.strip()
+    if not app_id:
+        raise ParamError("--app-id 不能为空")
+    if runtime.dry_run:
+        return {
+            "data": {
+                "kind": "request_preview",
+                "request": runtime.client.preview(
+                    "POST", ROBOT_LIST_PATH, body={"page": 1, "size": ROBOT_PAGE_SIZE}
+                ),
+                "requested": {"appId": app_id},
+            },
+            "meta": {"base_url": runtime.config.base_url, "dry_run": True},
+        }
+    data = recommend_robot(runtime.client, app_id)
+    return {"data": data, "warnings": data["warnings"], "meta": runtime.client.last_meta.to_dict()}
 
 
 def _requested(
