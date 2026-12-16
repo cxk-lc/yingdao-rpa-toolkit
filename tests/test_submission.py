@@ -85,3 +85,41 @@ def test_preflight_status_and_text_recovery(simulate):
     assert err["data"]["submissionStatus"] == "not_submitted"
     code, text = run(START + ["--wait", "--format", "text"], ACCEPTED, KeyboardInterrupt())
     assert code == 4 and "job-123" in text and calls[0][1]["idempotentUuid"] in text
+
+
+def test_authentication_failure_before_group_submission(tmp_path, isolated_user_config, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("YD_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("YD_ACCESS_KEY_ID", "mock-id")
+    monkeypatch.setenv("YD_ACCESS_KEY_SECRET", "mock-secret")
+    calls = []
+
+    def fail_auth(self, method, url, **kwargs):
+        calls.append(method)
+        raise NetworkError("offline")
+
+    monkeypatch.setattr(HttpTransport, "request", fail_auth)
+    assert main(START) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert calls == ["GET"]
+    assert result["data"]["submissionStatus"] == "not_submitted"
+
+
+def test_failed_wait_in_text_mode_keeps_both_ids(simulate):
+    run, calls = simulate
+    code, text = run(START + ["--wait", "--format", "text"], ACCEPTED, {"status": "error"})
+    assert code == 5
+    assert "job-123" in text and calls[0][1]["idempotentUuid"] in text
+
+
+@pytest.mark.parametrize("status", ["finish", "error"])
+def test_sensitive_job_data_is_cleaned_before_save(simulate, status, tmp_path):
+    run, _ = simulate
+    args = START + ["--wait", "--param", "令牌=hidden-input", "--save", "result.json"]
+    _, output = run(args, ACCEPTED, {
+        "status": status, "remark": "echo hidden-input Bearer hidden-auth",
+        "robotParams": {"inputs": [{"name": "密码", "value": "hidden-value"}]},
+    })
+    assert "hidden" not in json.dumps(output)
+    assert "hidden" not in (tmp_path / "result.json").read_text(encoding="utf-8")
+    assert output["data"]["jobUuid"] == "job-123"

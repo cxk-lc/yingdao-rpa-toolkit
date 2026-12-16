@@ -26,7 +26,7 @@
 }
 ```
 
-`meta` 的五个键恒定存在。未发出请求时（`--dry-run`，以及 `config init/show` 这类本地命令）`api_code` / `api_success` / `request_id` 显式为 `null`，`dry_run` 为 `true` 或 `false`，调用方不必做"键是否存在"的判断。
+成功响应中 `meta` 的五个键恒定存在。未发出请求时（`--dry-run`，以及 `config init/show` 这类本地命令）`api_code` / `api_success` / `request_id` 显式为 `null`，`dry_run` 为 `true` 或 `false`，调用方不必做"键是否存在"的判断。
 
 ## 2. 失败结构
 
@@ -42,7 +42,7 @@
     "type": "JobFailedError",
     "code": null,
     "message": "应用运行结束，状态：error（异常）",
-    "hint": "查看 remark 与 screenshotUrl 定位失败原因；确认可重试后再发起重试。",
+    "hint": "查看 remark 与 screenshotUrl 定位失败原因。",
     "request_id": null
   },
   "data": {"kind": "job", "jobUuid": "...", "job": {"status": "error"}},
@@ -57,7 +57,7 @@
 | 命令 | `data` |
 |---|---|
 | `config init` | `{path, scope, config_file}`；加 `--dry-run` 时改为下方预览形态，且不写盘 |
-| `config show` | 脱敏后的配置字段 |
+| `config show` | 脱敏后的配置字段、逐字段来源 `sources` 及被隔离的 `blocked_fields` |
 | `auth check` | `{base_url, expires_in, expires_at, source, token_masked, config_source}` |
 | `auth token` | `{access_token, token_type, expires_in, expires_at, source, persisted:false, base_url}` |
 | `robot info` | `{kind:"robot", requested:{inputName,accountName,resolvedBy,suffixApplied,lookup?,fallback?}, robot:{...原始字段, statusName, online, idle}}`；`--uuid` 模式下 `resolvedBy="uuid"`、`inputName/accountName` 为 `null`，另带 `robotClientUuid` |
@@ -77,7 +77,7 @@
 |---|---|---|
 | 0 | 调用成功（已提交或非终态查询也可返回 0） | — |
 | 1 | 接口或业务错误 | `ApiError` |
-| 2 | 参数或配置错误（未发请求） | `ParamError` / `ConfigError` |
+| 2 | 参数或配置错误 | `ParamError` / `ConfigError` |
 | 3 | 鉴权失败 | `AuthError` |
 | 4 | 网络错误、超时、轮询超时 | `NetworkError` / `TimeoutError` |
 | 5 | 任务终态为 `error/stopped/skipped/cancel` | `JobFailedError` |
@@ -97,7 +97,7 @@
 ## 6. 解析建议
 
 - 先看 `ok` 与退出码，再看 `error.type` 决定是改参数、改配置、重试还是放弃。
-- 排障时把 `meta.request_id` 提供给影刀；不要打印 `accessKeySecret` 或完整 token。
+- 排障时把 `meta.request_id`（失败时看 `error.request_id`） 提供给影刀；不要打印 `accessKeySecret` 或完整 token。
 - `warnings` 非空不代表失败，但应在回复中转述给用户。
 
 ## 7. 唯一例外：`auth token --format text`

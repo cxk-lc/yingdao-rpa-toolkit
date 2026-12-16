@@ -15,7 +15,7 @@ import json
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .config import Config, require_credentials
 from .errors import (
@@ -27,7 +27,7 @@ from .errors import (
 )
 from .logging_setup import get_logger
 from .transport import HttpTransport, RawResponse, encode_json_body
-from .utils import sanitize_for_preview
+from .utils import redact_diagnostics, redact_text, sanitize_for_preview
 
 TOKEN_PATH = "/oapi/token/v2/token/create"
 MAX_429_RETRIES = 3
@@ -82,6 +82,13 @@ class YingDaoClient:
         self._token_source = "external" if self._token else ""
         self._token_expires_at = float("inf") if self._token else 0.0
         self.last_meta = ApiMeta(base_url=config.base_url)
+        self._sensitive_params: tuple[str, ...] = ()
+
+    def clean_diagnostics(self, value: Any) -> Any:
+        return redact_diagnostics(value, self._diagnostic_secrets())
+
+    def _diagnostic_secrets(self) -> tuple[str, ...]:
+        return (self.config.access_key_secret, self.config.access_key_id, self._token, *self._sensitive_params)
 
     # ---------------------------------------------------------------- 鉴权
     def create_token(self, *, deadline: float | None = None) -> TokenInfo:
@@ -156,15 +163,14 @@ class YingDaoClient:
         try:
             payload = json.loads(raw.text)
         except json.JSONDecodeError as exc:
-            snippet = (raw.text or "").strip()[:300]
             if raw.status == 401:
                 raise AuthError(
-                    f"HTTP 401：{snippet or '无响应体'}",
+                    "HTTP 401：接口未授权",
                     code=401,
                     hint=AUTH_HINT,
                 ) from exc
             raise NetworkError(
-                f"响应不是合法 JSON（HTTP {raw.status}）：{snippet}",
+                f"响应不是合法 JSON（HTTP {raw.status}）",
                 code=raw.status,
             ) from exc
         if not isinstance(payload, dict):
@@ -203,8 +209,14 @@ class YingDaoClient:
         retry_401: bool = True,
         retry_429: bool = True,
         deadline: float | None = None,
+        before_send: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         url = self.config.base_url + path
+        if body and body.get("params"):
+            self._sensitive_params = tuple(
+                str(item["value"]) for item in body["params"]
+                if isinstance(item, dict) and "value" in item and sanitize_for_preview(item) != item
+            )
         if query:
             url = f"{url}?{urllib.parse.urlencode(query, doseq=True)}"
 
@@ -220,13 +232,16 @@ class YingDaoClient:
             if need_token:
                 headers["Authorization"] = f"Bearer {self.token(deadline=deadline)}"
 
+            timeout = self._limit(self.config.timeout_seconds, deadline)
             logger.debug("请求 %s %s", method.upper(), path)
+            if before_send is not None:
+                before_send()
             raw = self.transport.request(
                 method.upper(),
                 url,
                 headers=headers,
                 body=data,
-                timeout=self._limit(self.config.timeout_seconds, deadline),
+                timeout=timeout,
             )
             logger.debug(
                 "响应 %s %s -> HTTP %s（%sms）",
@@ -236,6 +251,9 @@ class YingDaoClient:
                 raw.elapsed_ms,
             )
             payload = self._decode(raw, path)
+            if payload.get("msg"):
+                # 接口异常可能回显请求参数，先清理再交给调度、日志和 CLI。
+                payload["msg"] = redact_text(str(payload["msg"]), self._diagnostic_secrets())
 
             if raw.status == 429 or payload.get("code") == 429:
                 if retry_429 and attempts_429 < MAX_429_RETRIES:

@@ -65,3 +65,12 @@ def test_datetime_text_empty():
 def test_datetime_text_invalid():
     with pytest.raises(ValueError, match="开始时间"):
         parse_datetime_text("2026/01/01", field="开始时间")
+
+
+def test_logging_hides_assignments_and_authorization():
+    import logging
+    from yingdao_rpa.logging_setup import _SafeFormatter
+
+    record = logging.LogRecord("test", logging.WARNING, "", 1,
+                               'Bearer hidden1 令牌：hidden2 "password":"hidden 3"', (), None)
+    assert "hidden" not in _SafeFormatter().format(record)

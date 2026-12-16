@@ -7,6 +7,13 @@ import logging
 import sys
 from pathlib import Path
 
+from .utils import redact_text
+
+
+class _SafeFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_text(super().format(record))
+
 LOGGER_NAME = "yingdao_rpa"
 _LEVELS = {
     "debug": logging.DEBUG,
@@ -23,8 +30,9 @@ def setup_logging(level: str = "warning", log_file: str | None = None) -> loggin
     logger.propagate = False
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
+        handler.close()
 
-    formatter = logging.Formatter(
+    formatter = _SafeFormatter(
         fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

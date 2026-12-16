@@ -19,7 +19,7 @@ from ..errors import ApiError, ParamError, ToolError
 from ..logging_setup import get_logger
 from ..runtime import Runtime
 from ..scheduling import ROBOT_LIST_PATH, ROBOT_PAGE_SIZE, recommend_robot
-from ..utils import parse_datetime_text
+from ..utils import parse_datetime_text, sanitize_for_preview
 from .account import ACCOUNT_LIST_PATH, LOOKUP_PAGE_SIZE, match_accounts, query_accounts
 from .job import APP_STATUS_CODES, APP_STATUS_NAMES
 
@@ -296,19 +296,18 @@ def _dry_run_lookup(name: str, runtime: Runtime) -> dict:
             query={"accountKeyword": name, "page": 1, "size": LOOKUP_PAGE_SIZE},
             show_secrets=runtime.show_secrets,
         ),
-        "followup": {
-            "method": "POST",
-            "url": runtime.config.base_url + ROBOT_QUERY_PATH,
-            "body": {"accountName": "<loginAccount>"},
-        },
+        "followup": runtime.client.preview(
+            "POST", ROBOT_QUERY_PATH, body={"accountName": "<loginAccount>"},
+            show_secrets=runtime.show_secrets,
+        ),
         "requested": _requested(name, None, "account-lookup"),
     }
     suffix = runtime.config.enterprise_suffix
     if suffix:
-        data["fallback"] = {
-            "accountName": f"{name}{suffix}",
-            "reason": "企业账号无匹配时使用配置后缀",
-        }
+        data["fallback"] = sanitize_for_preview(
+            {"accountName": f"{name}{suffix}", "reason": "企业账号无匹配时使用配置后缀"},
+            show_secrets=runtime.show_secrets,
+        )
     return {
         "data": data,
         "meta": {"base_url": runtime.config.base_url, "dry_run": True},

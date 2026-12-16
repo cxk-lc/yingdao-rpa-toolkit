@@ -1,6 +1,6 @@
 # 影刀RPA工具包 · 使用说明
 
-> 适用版本：`yingdao-rpa-toolkit 0.1.2`｜11 条叶子命令｜走云端开放 API，不操作本机影刀客户端  
+> 适用版本：`yingdao-rpa-toolkit 0.1.3`｜12 条叶子命令｜走云端开放 API，不操作本机影刀客户端
 > 命令速查见 README「命令清单」；本文讲**怎么用**：先讲怎么用一句话驱动它，再讲命令行逐条怎么敲。
 
 ---
@@ -17,7 +17,7 @@
 
 一句话链路：**找应用（app list）→ 确认机器人（robot info）→ 启动拿 jobUuid（job start）→ 查结果（job query / robot tasks）**。
 
-> `app list` 可以按名称/所有者筛选应用并拿到 `appId`；机器人仍只有 `robot info` 单台查询，没有全量列表。
+> `app list` 可以按名称/所有者筛选应用并拿到 `appId`；机器人支持 `robot info` 单台查询和 `robot recommend` 只读推荐，没有全量列表。
 
 ---
 
@@ -30,6 +30,7 @@
 | `auth check`   | 用 AK/SK 换 token，验证凭据     | 只读           |
 | `auth token`   | 输出完整 accessToken，供其它命令传入 | 只读           |
 | `robot info`   | 查单台机器人的状态、IP、备注          | 只读           |
+| `robot recommend` | 按应用推荐空闲机器人，列出忙碌候选 | 只读 |
 | `robot tasks`  | 查机器人任务队列与历史 job           | 只读           |
 | `account list` | 分页查 RPA 企业账号             | 只读           |
 | `app list`     | 分页查应用列表，可用于找 `appId`       | 只读           |
@@ -42,6 +43,8 @@
 ---
 
 ## 2. 准备：配置与凭据
+
+切换环境先执行 `config show`，查看 `sources` 和 `blocked_fields`。专有云在凭据所在层声明对应地址，例如同时设置 `YD_BASE_URL` 和 `YD_ACCESS_TOKEN`。省略地址的凭据绑定影刀公有云，协议、主机或端口不同会被隔离。
 
 ### 2.1 四层优先级
 
@@ -139,6 +142,7 @@ python scripts/yd.py auth check
 | 「找一下发票下载这个应用」                      | `app list --app-name 发票下载`，回 appId 与版本              |
 | 「这个应用最近跑过吗 / 运行历史」                | `app runs --app-id <appId> --begin-date ... --end-date ...` |
 | 「机器人7号最近跑了哪些任务 / 有没有失败」            | `robot tasks --robot-client-uuid <uuid> --status error,finish` |
+| 「看看这个应用用哪个机器人合适」 | `robot recommend --app-id <appId>`，不启动 |
 | 「随便找台空闲机器人跑这个应用」                   | `job start --app-id <appId> --auto-robot`              |
 | 「机器人7号在忙，排队还是换一台」                  | 先按退出码 6 的 `dispatch_decision` 展示候选，再由用户决定 |
 | 「用影刀在机器人7号上跑 6b071a6e…，月份 2026-10」 | 干跑 → 确认 → `job start` → 回 jobUuid                   |
@@ -214,6 +218,7 @@ YD auth check
 YD auth token
 
 YD robot info (--name <名称> | --uuid <uuid>) [--suffix @企业标识]
+YD robot recommend --app-id <appId>
 YD robot tasks [--app-id <appId>] [--robot-client-uuid <uuid>] \
   [--status error,finish] [--trigger-begin ...] [--all] [--size 20]
 
@@ -365,19 +370,25 @@ YD robot tasks --direction pre --cursor-id 284065875470133295
 
 返回 `data.cursor`（`hasData/nextId/preId`）与 `data.items`；每条记录补了 `statusName`。
 
+#### robot recommend
+
+`YD robot recommend --app-id <appId>` 返回 `idleCandidates`、`busyCandidates` 和 `recommendation`，后者包含推荐原因和近期成功次数，无候选时为 null。推荐不预占、不启动、不排队。授权启动推荐对象时请显式传入完整账号。
+
 #### job start
+
+以下启动示例分别用于独立操作，切勿连续执行。仅查看状态请用 `robot info` 或 `robot recommend`。
 
 机器人选择规则：
 
 1. `--account-name`（或配置默认机器人）指定的机器人优先。
 2. 指定机器人不是 `idle`：**不自动排队、不自动改派**，返回退出码 6 的 `dispatch_decision`，包含排队选项与空闲候选列表。用户选排队时重跑并加 `--queue-if-busy`；选改派时替换 `--account-name`。
-3. 未指定机器人：**默认自动**优先空闲；多个空闲按该应用近期成功次数最多，否则随机。`--auto-robot` 可显式强制自动（覆盖配置默认机器人）。
+3. 未指定目标时优先使用配置，仍未指定才自动选空闲机器人；多个空闲按该应用近期成功次数最多，否则随机。`--auto-robot` 可显式强制自动（覆盖配置默认机器人）。
 
 ```bash
 # 自动选空闲机器人
 YD job start --app-id <appId> --auto-robot --param 月份=2026-10
 
-# 指定机器人忙碌时，先看决策
+# 已授权启动指定机器人，空闲时立即提交，忙碌时返回决策
 YD job start --app-id <appId> --account-name "机器人7号@abc" --param 月份=2026-10
 
 # 用户确认排队后
@@ -392,12 +403,13 @@ YD job start --app-id 6b071a6e-2e70-4610-9953-83375dc60836 \
   --param 月份=2026-10 --param 页数=10:int --dry-run
 ```
 
-干跑输出 `data.request.body`，就是真正会发出去的内容（示例里的 appId / 机器人名来自实测，换成你自己的）：
+干跑输出 `data.request.body`，敏感参数默认脱敏（示例里的 appId / 机器人名来自实测，换成你自己的）：
 
 ```json
 {
   "robotUuid": "6b071a6e-2e70-4610-9953-83375dc60836",
   "accountName": "机器人7号@abc",
+  "idempotentUuid": "<本次预览生成的 UUID>",
   "params": [
     {"name": "月份", "value": "2026-10", "type": "str"},
     {"name": "页数", "value": "10", "type": "int"}
@@ -405,12 +417,12 @@ YD job start --app-id 6b071a6e-2e70-4610-9953-83375dc60836 \
 }
 ```
 
-没传的可选字段不会出现在 body 里（由接口取默认值），所以 preview 是"你实际要发的"，不是"接口最终生效的"。
+新命令会生成新的幂等 UUID。要沿用预览的标识，请将预览值传给正式启动命令。
 
-确认后去掉 `--dry-run`：
+确认后去掉 `--dry-run`，保留已确认的所有参数：
 
 ```bash
-YD job start --app-id <appId> --account-name "机器人7号@abc" --param 月份=2026-10
+YD job start --app-id <appId> --account-name "机器人7号@abc" --param 月份=2026-10 --param 页数=10:int --idempotent-uuid "<预览中的 UUID>"
 ```
 
 | 参数                                      | 说明                                                                    |
@@ -421,7 +433,7 @@ YD job start --app-id <appId> --account-name "机器人7号@abc" --param 月份=
 | `--queue-if-busy`                       | 仅与 `--account-name` 同用；明确接受在非空闲机器人上排队                                  |
 | `--param NAME=VALUE[:TYPE]`             | 可重复；`TYPE` 取 `str/int/float/bool/file`，默认 `str`。注意分隔符是**冒号**          |
 | `--params-file <json>`                  | 参数文件：对象（`{"月份":"2026-10"}`）或 `[{name,value,type}]` 数组；可与 `--param` 叠加 |
-| `--idempotent-uuid`                     | ≤36 位；网络超时重发时防重复启动。不传就不发该字段                                           |
+| `--idempotent-uuid`                     | ≤36 位；默认生成，重试同次提交必须显式复用原值                                           |
 | `--priority`                            | `high` / `middle` / `low`                                             |
 | `--wait-timeout-seconds`                | 排队等待超时，60~950400 秒                                                    |
 | `--run-timeout`                         | 运行超时，60~950400 秒（需客户端 5.10+）                                          |
@@ -432,6 +444,12 @@ YD job start --app-id <appId> --account-name "机器人7号@abc" --param 月份=
 参数约束：参数名**不能重复**；序列化后总长超过 **8000 字符**直接报错。长文本请拆批，或转成文件 URL 用 `file` 类型。
 
 `file` 类型的值必须是 `http(s)://` 可访问 URL，传本地路径会被接口拒绝。
+
+检查 `data.submissionStatus` 判断如何恢复。
+
+- `not_submitted` 表示没有发送启动请求，按错误信息处理。
+- `submitted` 表示已有 `jobUuid`。等待中断或超时后只查询原任务。
+- `unknown` 表示结果待核实。先查历史，禁止自动重发。经确认重试同一次请求时沿用目标、参数和 `idempotentUuid`。
 
 #### job query
 
@@ -498,7 +516,7 @@ YD robot tasks --app-id <appId> --status error,finish
 | 开关                                   | 作用                              |
 | ------------------------------------ | ------------------------------- |
 | `--format json\|text`                | `json`（默认，机器读）/ `text`（人读）      |
-| `--dry-run`                          | 只输出预览：不发请求、不写盘（`config init` 仅显示目标路径） |
+| `--dry-run`                          | 只预览，不发请求，不写盘，与 `--save` 和 `--log-file` 互斥 |
 | `--show-secrets`                     | 预览里输出密钥原文（默认掩码，只在核对密钥时用）        |
 | `--save <path>`                      | 把完整 JSON 另存到文件（`auth token` 禁用） |
 | `--access-token <token>`             | 直接用传入的 token，优先于 AK/SK          |
@@ -510,7 +528,7 @@ YD robot tasks --app-id <appId> --status error,finish
 
 ### 4.6 输出契约与退出码
 
-stdout 永远是一条 JSON，脚本里 `json.loads` 直接用：
+默认 stdout 是一条 JSON，脚本里 `json.loads` 直接用：
 
 ```json
 {"schema_version":1,"ok":true,"command":"job query","data":{},"warnings":[],"meta":{}}
@@ -520,18 +538,18 @@ stdout 永远是一条 JSON，脚本里 `json.loads` 直接用：
 
 | 退出码 | 含义                     | 脚本里怎么处理                           |
 | --- | ---------------------- | --------------------------------- |
-| 0   | 成功（job 类要求终态 `finish`） | 继续                                |
+| 0   | 命令成功，任务完成看 `finish` | 继续                                |
 | 1   | 接口/业务错误（含机器人查不到）       | 读 `error.message` + `request_id`  |
-| 2   | 参数或配置错误（未发请求）          | 改参数/配置重试                          |
+| 2   | 参数或配置错误          | 改参数/配置重试                          |
 | 3   | 鉴权失败                   | 跑 `auth check`，核对 AK/SK 与 baseUrl |
-| 4   | 网络错误或轮询超时              | 用同一命令再查一次                         |
-| 5   | 任务终态非 `finish`         | 读 `error.data.job.remark`         |
-| 6   | 前置条件不满足（本版暂无命令使用）      | 预留                                |
+| 4   | 网络错误或轮询超时              | 按提交状态处理，已有 jobUuid 仅查询                         |
+| 5   | 任务终态非 `finish`         | 读 `data.job.remark`         |
+| 6   | 调度前置条件不满足 | 按 `data.reason` 处理                                |
 
 ```bash
 YD job query --job-uuid "$UUID"
 case $? in
-  0) echo "任务成功" ;;
+  0) echo "查询成功，请检查 data.job.status" ;;
   3) echo "凭据有问题" ;;
   5) echo "任务失败，看 remark" ;;
   *) echo "其它错误" ;;

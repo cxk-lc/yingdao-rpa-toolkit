@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 import os
-import re
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -50,6 +51,8 @@ class Config:
     enterprise_suffix: str = ""
     source: str = ""
     config_path: str = ""
+    sources: dict[str, str] = field(default_factory=dict)
+    blocked_fields: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         # 避免密钥随日志或异常堆栈泄漏
@@ -71,6 +74,8 @@ class Config:
             "enterprise_suffix": self.enterprise_suffix,
             "source": self.source,
             "config_path": self.config_path,
+            "sources": self.sources,
+            "blocked_fields": list(self.blocked_fields),
         }
 
 
@@ -142,7 +147,7 @@ def _positive_float(value: Any, field_name: str) -> float:
         number = float(value)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{field_name} 必须是数字，当前为：{value!r}") from exc
-    if number <= 0:
+    if not math.isfinite(number) or number <= 0:
         raise ConfigError(f"{field_name} 必须大于 0，当前为：{value!r}")
     return number
 
@@ -155,6 +160,26 @@ def _positive_int(value: Any, field_name: str, minimum: int = 1) -> int:
     if number < minimum:
         raise ConfigError(f"{field_name} 不能小于 {minimum}，当前为：{value!r}")
     return number
+
+
+def _origin(raw: Any) -> str:
+    """仅允许 API 源地址。错误中不回显可能带认证信息的原始 URL。"""
+    text = str(raw).strip().rstrip("/")
+    try:
+        url = urlsplit(text)
+        host, port = url.hostname, url.port
+    except ValueError as exc:
+        raise ConfigError("baseUrl 地址或端口无效") from exc
+    if url.scheme not in ("https", "http") or not host:
+        raise ConfigError("baseUrl 必须以 https:// 或 http:// 开头")
+    if (url.path or url.username is not None or any(c in text for c in "?#\\%")
+            or any(c.isspace() for c in text) or port == 0):
+        raise ConfigError("baseUrl 只填域名和可选端口，不要带接口路径、账号或查询参数")
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if url.scheme == "https" else 80
+    suffix = f":{port}" if port and port != default_port else ""
+    return f"{url.scheme}://{host}{suffix}"
 
 
 def load_config(
@@ -184,33 +209,51 @@ def load_config(
         ("user", _read_json(user_path)),
     ]
 
-    def pick(key: str, default: Any = None) -> tuple[Any, str | None]:
+    sources: dict[str, str] = {}
+    blocked: list[str] = []
+
+    def pick(key: str, default: Any = None) -> Any:
         for name, layer in layers:
             value = layer.get(key)
             if value is not None and value != "":
-                return value, name
-        return default, None
+                sources[key] = name
+                return value
+        sources[key] = "default"
+        return default
 
-    base_url = str(pick("baseUrl", DEFAULT_BASE_URL)[0]).strip().rstrip("/")
-    if not re.match(r"^https?://", base_url, re.IGNORECASE):
+    base_url = _origin(pick("baseUrl", DEFAULT_BASE_URL))
+    access_key_id = pick("accessKeyId", "")
+    access_key_secret = pick("accessKeySecret", "")
+    # 外部令牌只记录来源，不把值放入配置对象或文件。
+    token_source = "cli" if (getattr(args, "access_token", "") or "").strip() else (
+        "env" if env.get("YD_ACCESS_TOKEN", "").strip() else "default"
+    )
+    sources["accessToken"] = token_source
+    for key in ("accessKeyId", "accessKeySecret", "accessToken"):
+        source = sources[key]
+        if source != "default":
+            origin = _origin(dict(layers)[source].get("baseUrl") or DEFAULT_BASE_URL)
+            if origin != base_url:
+                blocked.append(key)
+
+    command = getattr(args, "command", "")
+    uses_token = token_source != "default" and command != "auth check"
+    conflict = "accessToken" in blocked if uses_token else any(k != "accessToken" for k in blocked)
+    if conflict and command not in ("config show", "config init"):
         raise ConfigError(
-            f"baseUrl 必须以 http:// 或 https:// 开头，当前为：{base_url}",
-            hint="公有云使用 https://api.yingdao.com；专有云填写专属域名。",
+            "凭据来源与当前 baseUrl 不一致，已阻止跨地址使用",
+            hint="使用 config show 查看来源。在凭据所在层同时指定对应的 baseUrl，专有云令牌请配套设置 YD_BASE_URL 或 --base-url。",
         )
-    if "/oapi" in base_url.lower():
-        raise ConfigError(
-            f"baseUrl 只填域名，不要带接口路径：{base_url}",
-            hint="例如 https://api.yingdao.com，而不是 https://api.yingdao.com/oapi。",
-        )
+    if "accessKeyId" in blocked:
+        access_key_id = ""
+    if "accessKeySecret" in blocked:
+        access_key_secret = ""
 
-    access_key_id, ak_source = pick("accessKeyId", "")
-    access_key_secret, _ = pick("accessKeySecret", "")
+    timeout = _positive_float(pick("timeoutSeconds", 30), "timeoutSeconds")
+    poll_interval = _positive_int(pick("pollIntervalSeconds", 30), "pollIntervalSeconds", 5)
+    max_poll = _positive_int(pick("maxPollSeconds", 1800), "maxPollSeconds", 30)
 
-    timeout = _positive_float(pick("timeoutSeconds", 30)[0], "timeoutSeconds")
-    poll_interval = _positive_int(pick("pollIntervalSeconds", 30)[0], "pollIntervalSeconds", 5)
-    max_poll = _positive_int(pick("maxPollSeconds", 1800)[0], "maxPollSeconds", 30)
-
-    raw_suffix = str(pick("enterpriseSuffix", "")[0] or "").strip()
+    raw_suffix = str(pick("enterpriseSuffix", "") or "").strip()
     try:
         enterprise_suffix = normalize_suffix(raw_suffix)
     except ValueError as exc:
@@ -232,13 +275,15 @@ def load_config(
         timeout_seconds=timeout,
         poll_interval_seconds=poll_interval,
         max_poll_seconds=max_poll,
-        default_account_name=str(pick("defaultAccountName", "")[0] or "").strip(),
+        default_account_name=str(pick("defaultAccountName", "") or "").strip(),
         default_robot_client_group_uuid=str(
-            pick("defaultRobotClientGroupUuid", "")[0] or ""
+            pick("defaultRobotClientGroupUuid", "") or ""
         ).strip(),
         enterprise_suffix=enterprise_suffix,
-        source=ak_source or "",
+        source=sources["accessKeyId"] if access_key_id else "",
         config_path=config_path,
+        sources=sources,
+        blocked_fields=tuple(blocked),
     )
 
 
@@ -251,7 +296,7 @@ def require_credentials(config: Config) -> None:
     ):
         if value.startswith("<") and value.endswith(">"):
             raise ConfigError(
-                f"{name} 仍是配置模板里的占位符：{value}",
+                f"{name} 仍是配置模板里的占位符",
                 hint=f"打开 {config.config_path or '配置文件'} 填入真实密钥；或在控制台重新创建密钥对。",
             )
 

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -64,3 +66,32 @@ def test_package_skill_is_lean(tmp_path):
         assert forbidden not in relative
     assert not any(name.startswith(("docs/", "tests/", "tools/")) for name in relative)
     assert not any(name.endswith(".pyc") or "__pycache__" in name for name in relative)
+
+    # 使用压缩包里的脚本，隔离用户配置与调用方凭据。
+    with zipfile.ZipFile(output) as archive:
+        archive.extractall(tmp_path)
+    install = tmp_path / "yingdao-rpa-toolkit"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("YD_")}
+    env.update(USERPROFILE=str(tmp_path), HOME=str(tmp_path), PYTHONUTF8="1")
+
+    def invoke(*args):
+        return subprocess.run(
+            [sys.executable, str(install / "scripts/yd.py"), *args],
+            cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+
+    version = invoke("--version").stdout.strip().split()[-1]
+    assert f'version: "{version}"' in (install / "SKILL.md").read_text(encoding="utf-8")
+    preview = invoke("robot", "recommend", "--app-id", "demo", "--dry-run")
+    assert preview.returncode == 0
+    assert json.loads(preview.stdout)["data"]["request"]["url"].endswith("/client/list")
+    assert "/job/start" not in preview.stdout
+    start = ["job", "start", "--app-id", "demo", "--dry-run"]
+    invalid = invoke(*start, "--wait", "--interval", "1")
+    assert invalid.returncode == 2
+    assert json.loads(invalid.stdout)["data"]["submissionStatus"] == "not_submitted"
+    masked = invoke(*start, "--param", "密码=hidden")
+    assert masked.returncode == 0 and "hidden" not in masked.stdout
+    body = json.loads(masked.stdout)["data"]["followup"]["body"]
+    assert body["params"][0]["value"] == "***" and body["idempotentUuid"]
+    assert not (tmp_path / ".yingdao").exists()

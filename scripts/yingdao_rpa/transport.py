@@ -29,9 +29,17 @@ class RawResponse:
     elapsed_ms: int = 0
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """API 地址必须直接可用，禁止自动向跳转地址转发认证信息。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class HttpTransport:
     def __init__(self, timeout: float = 30.0) -> None:
         self.timeout = timeout
+        self._opener = urllib.request.build_opener(_NoRedirect())
 
     def request(
         self,
@@ -50,7 +58,7 @@ class HttpTransport:
         started = time.monotonic()
         effective_timeout = timeout or self.timeout
         try:
-            with urllib.request.urlopen(request, timeout=effective_timeout) as response:
+            with self._opener.open(request, timeout=effective_timeout) as response:
                 text = response.read().decode("utf-8", errors="replace")
                 return RawResponse(
                     status=int(response.status),
@@ -59,6 +67,9 @@ class HttpTransport:
                     elapsed_ms=int((time.monotonic() - started) * 1000),
                 )
         except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                exc.close()
+                raise NetworkError("API 返回重定向，已阻止转发，请核对 baseUrl") from exc
             text = exc.read().decode("utf-8", errors="replace")
             return RawResponse(
                 status=int(exc.code),
@@ -67,11 +78,11 @@ class HttpTransport:
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
         except urllib.error.URLError as exc:
-            raise NetworkError(f"网络请求失败：{exc.reason}") from exc
+            raise NetworkError(f"网络请求失败：{type(exc.reason).__name__}") from exc
         except (socket.timeout, TimeoutError) as exc:
             raise NetworkError(f"网络请求超时（{effective_timeout} 秒）") from exc
         except OSError as exc:
-            raise NetworkError(f"网络请求失败：{exc}") from exc
+            raise NetworkError(f"网络请求失败：{type(exc).__name__}") from exc
 
 
 def encode_json_body(body: Any) -> bytes:

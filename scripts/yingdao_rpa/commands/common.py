@@ -27,7 +27,7 @@ def build_common() -> argparse.ArgumentParser:
     common.add_argument(
         "--dry-run",
         action="store_true",
-        help="只输出预览：不发请求、不写盘（config init 仅显示目标路径）",
+        help="只预览，不发请求、不写盘，不能搭配 --save 或 --log-file",
     )
     common.add_argument(
         "--show-secrets",

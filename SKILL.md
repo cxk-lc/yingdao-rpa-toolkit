@@ -4,7 +4,7 @@ displayName: 影刀RPA工具包
 description: 通过影刀开放 API 查询应用、机器人状态与任务、只读推荐空闲机器人，按授权触发 RPA 应用并查询结果，覆盖凭据配置、授权获取 token、启动应用（支持参数、优先级、幂等 uuid、干跑预览）、按 jobUuid 查询状态与轮询到终态。当用户要「用影刀/ShadowBot 跑一个应用」「触发影刀 RPA」「看这次运行结果/输出参数」「验证影刀 API 凭据是否有效」时使用。走云端开放 API，不是本地客户端操作。
 agent_created: true
 metadata:
-  version: "0.1.2"
+  version: "0.1.3"
 ---
 
 # 影刀 RPA 工具包
@@ -49,6 +49,8 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 核心零第三方依赖（标准库 `urllib`），Python 3.10+ 均可运行；上面的 3.10 路径只是本机约定。
 
 ## 意图路由
+
+切换环境时先用 `config show` 核对 `base_url`、`sources` 与 `blocked_fields`。密钥及外部令牌仅能用于其来源层声明的地址（缺省为影刀公有云）。不要通过复制其他环境的凭据绕过隔离。
 
 | 用户意图 | 先读 | 执行 |
 |---|---|---|
@@ -107,7 +109,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 # 5. 确认后真实提交，拿 jobUuid
 "$PY" "$SKILL_DIR/scripts/yd.py" job start \
   --app-id <appId> --account-name <机器人名称> \
-  --param 月份=2026-10 --param 页数=10:int
+  --param 月份=2026-10 --param 页数=10:int --idempotent-uuid "<预览中的 UUID>"
 
 # 6. 查结果：默认单次查询；加 --wait 轮询到终态
 "$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid <jobUuid>
@@ -139,7 +141,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 - `robot tasks`：`--app-id`（接口字段 robotUuid）/ `--robot-client-uuid` / `--status` / 触发时间；`--all` 沿 `next`/`pre` 游标翻页。
 - `job start`：未指定目标且无配置默认值时自动选空闲机器人；`--auto-robot` 可显式强制自动（覆盖配置默认机器人）。
 - `job start` 自动模式：多个空闲按该应用历史成功次数最多，否则随机；`--queue-if-busy` 仅与 `--account-name` 同用。
-- `--dry-run`（全局）：只构造并输出预览，**不发请求、不写盘**；`config init --dry-run` 只显示目标路径与 `exists`，不会创建文件。
+- `--dry-run`（全局）：只构造并输出预览，**不发请求、不写盘**。搭配 `--save` 或 `--log-file` 直接报参数错误。应用参数按 name 识别密码、密钥、令牌等敏感值。业务自定义字段不保证能识别，展示前需检查。
 - `--show-secrets`（全局）：仅在 `--dry-run` 预览中生效，放开密钥原文；默认掩码，非预览场景传了也不改变行为。
 
 ## 硬规则（必须遵守）
@@ -161,14 +163,14 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 ```
 
 失败时 `ok=false`，`error={type,code,message,hint,request_id}`，stdout 仍是合法 JSON。
-`meta` 恒含 `base_url` / `api_code` / `api_success` / `request_id` / `dry_run`；未发请求时中间三项为 `null`。
+成功响应的 `meta` 恒含 `base_url` / `api_code` / `api_success` / `request_id` / `dry_run`；未发请求时中间三项为 `null`。
 `auth token --format text` 是唯一例外：只输出 token 原文，便于 shell 管道消费；加 `--dry-run` 时改为输出预览文本，绝不输出 token。
 
 | 退出码 | 含义 |
 |---|---|
 | 0 | 命令成功；已提交、仍在运行均不代表终态成功 |
 | 1 | 接口或业务错误 |
-| 2 | 参数或配置错误（未发请求） |
+| 2 | 参数或配置错误，启动前本地校验失败不会提交 |
 | 3 | 鉴权失败 |
 | 4 | 网络错误、超时或轮询超时 |
 | 5 | 任务终态为 `error/stopped/skipped/cancel` |

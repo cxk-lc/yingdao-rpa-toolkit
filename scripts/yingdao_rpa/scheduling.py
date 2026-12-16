@@ -265,6 +265,7 @@ def _choose_idle(
         warnings=warnings,
     )
 
+
 def recommend_robot(client: Any, app_id: str) -> dict[str, Any]:
     """只读快照，不预占机器人，也不排队或派发。"""
     online = [

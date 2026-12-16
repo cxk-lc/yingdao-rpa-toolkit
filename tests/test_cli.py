@@ -44,7 +44,63 @@ def test_version_exits_zero(capsys):
         main(["--version"])
 
     assert excinfo.value.code == 0
-    assert "0.1.2" in capsys.readouterr().out
+    assert "0.1.3" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["api", "invalid-json", "unexpected"])
+def test_diagnostics_hide_secrets_across_outputs(cli_workspace, capsys, monkeypatch, kind):
+    from yingdao_rpa.transport import HttpTransport, RawResponse
+    from yingdao_rpa.logging_setup import setup_logging
+
+    monkeypatch.setenv("YD_ACCESS_TOKEN", "hidden-auth")
+    monkeypatch.setenv("YD_ACCESS_KEY_SECRET", "hidden-secret")
+    text = "echo hidden-auth hidden-secret password=hidden-pass 令牌：hidden-key"
+
+    def fake_request(*args, **kwargs):
+        if kind == "unexpected":
+            raise RuntimeError(text)
+        if kind == "invalid-json":
+            return RawResponse(502, text)
+        return RawResponse(400, json.dumps({"code": 400, "msg": text, "success": False}))
+
+    monkeypatch.setattr(HttpTransport, "request", fake_request)
+    code = main(["job", "query", "--job-uuid", "demo", "--debug",
+                 "--save", "report.json", "--log-file", "output.log"])
+    captured = capsys.readouterr()
+    setup_logging()
+    assert code != 0
+    for output in [captured.out, captured.err, *(p.read_text(encoding="utf-8") for p in
+                                               (cli_workspace / "report.json", cli_workspace / "output.log"))]:
+        assert "hidden" not in output
+
+
+def test_invalid_cli_does_not_echo_values(cli_workspace, capsys):
+    for args in (["job", "start", "--app-id", "a", "--param", "hidden"],
+                 ["auth", "check", "--invalid", "hidden"], ["auth", "hidden"]):
+        assert main(args) == 2
+        captured = capsys.readouterr()
+        assert "hidden" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("target", [[], ["--account-name", "a@corp"], ["--robot-group-uuid", "g"]])
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_preview_masks_named_params_and_param_files(cli_workspace, capsys, target, fmt):
+    source = cli_workspace / "params.json"
+    source.write_text(json.dumps({"用户密码": "hidden1", "配置": {"api_key": "hidden2"}}), encoding="utf-8")
+    code = main(["job", "start", "--app-id", "demo", "--dry-run", "--format", fmt, *target,
+                 "--param", "accessToken=hidden3", "--param", "月份=visible", "--params-file", str(source)])
+    captured = capsys.readouterr()
+    assert code == 0 and "visible" in captured.out
+    assert "hidden" not in captured.out + captured.err
+    assert captured.out.count("***") >= 3
+
+
+@pytest.mark.parametrize("flag", ["--log-file", "--save"])
+@pytest.mark.parametrize("cmd", [["config", "init"], ["auth", "check"], ["job", "start", "--app-id", "a"]])
+def test_dry_run_never_writes_files(cli_workspace, capsys, flag, cmd):
+    code, data, _ = run_json(capsys, [*cmd, "--dry-run", "--show-secrets", flag, "output/data"])
+    assert code == 2 and data["error"]["type"] == "ParamError"
+    assert not (cli_workspace / "output").exists()
 
 
 def test_config_show_outputs_single_json(cli_workspace, capsys):
@@ -364,6 +420,23 @@ def test_access_token_env_is_used_when_flag_absent(cli_workspace, capsys, monkey
     run_json(capsys, ["auth", "token"])
 
     assert captured["token"] == "env-token"
+
+
+def test_private_project_cannot_redirect_environment_token(cli_workspace, capsys, monkeypatch):
+    from yingdao_rpa.transport import HttpTransport
+
+    target = cli_workspace / ".yingdao/config.json"
+    target.parent.mkdir()
+    target.write_text('{"baseUrl": "https://private.example"}')
+    monkeypatch.setenv("YD_ACCESS_TOKEN", "example-only")
+    monkeypatch.setattr(HttpTransport, "request", lambda *a, **kw: pytest.fail("must not send"))
+    code, payload, _ = run_json(capsys, ["job", "query", "--job-uuid", "j"])
+    assert code == 2 and "跨地址" in payload["error"]["message"]
+    monkeypatch.setenv("YD_BASE_URL", "https://private.example")
+    code, payload, _ = run_json(capsys, ["config", "show"])
+    assert code == 0 and payload["data"]["sources"]["accessToken"] == "env"
+    assert not payload["data"]["blocked_fields"]
+    assert "example-only" not in json.dumps(payload)
 
 
 def test_robot_info_without_suffix_previews_account_lookup(cli_workspace, capsys, monkeypatch):

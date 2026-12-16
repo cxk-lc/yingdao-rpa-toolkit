@@ -155,6 +155,8 @@ def render_text(payload: dict[str, Any]) -> str:
             "enterprise_suffix",
             "source",
             "config_path",
+            "sources",
+            "blocked_fields",
         ]
         return "\n".join(f"{key}={data.get(key) if data.get(key) not in (None, '') else '-'}" for key in keys)
 

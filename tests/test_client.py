@@ -142,6 +142,21 @@ def test_non_json_response_maps_to_network_error(fake_config):
         client.request("GET", "/x", need_token=False)
 
 
+def test_transport_rejects_redirect_before_following(monkeypatch):
+    from urllib.error import HTTPError
+    from unittest.mock import Mock
+    from yingdao_rpa.transport import HttpTransport, _NoRedirect
+
+    transport = HttpTransport()
+    handler = next(h for h in transport._opener.handlers if isinstance(h, _NoRedirect))
+    assert handler.redirect_request(None, None, 302, "", {}, "https://other.example") is None
+    send = Mock(side_effect=HTTPError("https://example.test", 302, "redirect", {}, None))
+    monkeypatch.setattr(transport._opener, "open", send)
+    with pytest.raises(NetworkError, match="重定向"):
+        transport.request("GET", "https://example.test")
+    assert send.call_count == 1
+
+
 def test_external_token_is_used_without_fetching_a_new_one(fake_config, response_factory):
     client, transport, _ = make_client(
         fake_config,

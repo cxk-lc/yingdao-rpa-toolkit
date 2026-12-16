@@ -116,7 +116,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 - `.env`、`.yingdao/` 已在 `.gitignore` 中，不会被提交。
 - 私有化部署只改 `baseUrl` 为专属域名，不要带 `/oapi` 路径。
 
-## 命令清单（v0.1.2）
+## 命令清单（v0.1.3）
 
 | 命令                                                                                  | 作用                              |
 | ----------------------------------------------------------------------------------- | ------------------------------- |
@@ -125,14 +125,21 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 | `auth check`                                                                        | 验证凭据，输出脱敏 token 与有效期            |
 | `auth token`                                                                        | 获取完整 accessToken，供其它命令直接传入；不写文件 |
 | `robot info (--name <名称> \| --uuid <uuid>) [--suffix @企业标识]`                        | 查询单台机器人状态；名称缺 `@` 时先查企业账号补全     |
+| `robot recommend --app-id <appId>` | 只读推荐，返回空闲与忙碌候选，不启动 |
 | `robot tasks [--app-id ...] [--status ...] [--all]`                                   | 查询机器人任务队列与历史 job              |
 | `account list [--keyword ...] [--phone ...] [--account-type basic\|senior] [--all]` | 分页查询 RPA 企业账号，支持时间范围筛选          |
 | `app list [--app-name ...] [--owner ...] [--all]`                                     | 分页查询应用列表，可用于找 `appId`            |
 | `app runs --app-id ... [--begin-date ...] [--end-date ...] [--all]`                   | 查询应用运行历史；应用与时间至少给一个，时间跨度≤7 天    |
-| `job start --app-id ... [--account-name ... \| --robot-group-uuid ... \| --auto-robot] [--queue-if-busy] ...` | 启动一次应用运行；未指定目标时自动选空闲机器人，忙碌时返回决策请求 |
+| `job start --app-id ... [--account-name ... \| --robot-group-uuid ... \| --auto-robot] [--queue-if-busy] ...` | 启动一次应用运行；无显式或默认目标时自动选空闲机器人，忙碌时返回决策请求 |
 | `job query --job-uuid ... [--wait]`                                                 | 查询运行状态与输出参数                     |
 
 全局参数：`--dry-run`、`--format json|text`、`--save <file>`、`--access-token <token>`、`--debug`、`--log-file <file>`、`--timeout`。
+
+## 安全使用
+
+- 查询或比较候选使用 `robot recommend --app-id <appId>`。`job start` 会实际派发，须明确授权。预览时添加 `--dry-run`，不允许同时指定 `--save` 或 `--log-file`。
+- `job start` 默认生成幂等 UUID。已取得 `jobUuid` 时用 `job query` 恢复查询，结果未知先查历史。经确认重试同次提交必须携带原 `--idempotent-uuid`，保持目标及参数不变。
+- 切换环境后用 `config show` 检查 `sources` 和 `blocked_fields`。同一层配套指定地址和凭据，未声明地址的凭据仅用于影刀公有云。详见 [配置与鉴权](references/auth.md)。
 
 ## 机器人调度规则（job start）
 
@@ -140,14 +147,17 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 |---|---|
 | 指定 `--account-name` 且机器人空闲 | 直接使用该机器人 |
 | 指定机器人非空闲 | **不自动排队、不自动改派**；返回退出码 6 的 `dispatch_decision`，列出排队选项与空闲候选 |
-| 未指定 `--account-name` / `--robot-group-uuid` | 默认自动：优先空闲；多个空闲按该应用历史成功次数最多，否则随机（`--auto-robot` 可显式强制） |
+| 未指定 `--account-name` / `--robot-group-uuid` | 先使用配置默认目标，仍为空则优先空闲；多个空闲按该应用历史成功次数最多，否则随机（`--auto-robot` 可显式强制） |
 | 没有空闲机器人 | 返回 `no_idle_robot`，列出在线候选供用户选择排队 |
 
 ```bash
-# 自动选择
+# 只读推荐，以下命令分别演示不同场景，请勿连续执行
+python scripts/yd.py robot recommend --app-id <appId>
+
+# 用户确认实际启动并自动选择
 python scripts/yd.py job start --app-id <appId> --auto-robot
 
-# 指定机器人忙碌：先看决策
+# 已授权启动指定机器人，空闲时立即提交，忙碌时返回决策
 python scripts/yd.py job start --app-id <appId> --account-name busy@corp
 
 # 用户确认排队后
@@ -181,6 +191,7 @@ Agent 应把 `idleCandidates` 交给用户选择，不得自行改派或排队�
 | `app runs` | 3.3 查询应用运行记录 | `POST /oapi/app/open/query/use/record/list` | 查询应用运行历史 |
 | `robot tasks` | 4.1 查询机器人任务队列 | `POST /oapi/dispatch/v2/job/list` | 查询任务队列与历史 job |
 | `robot info` | 4.2 查询机器人信息 | `POST /oapi/dispatch/v2/client/query` | 查询单台机器人状态 |
+| `robot recommend` | 4.4 和 4.1 | `POST /oapi/dispatch/v2/client/list`、`POST /oapi/dispatch/v2/job/list` | 只读推荐 |
 | `job start` | 5.2 启动应用 | `POST /oapi/dispatch/v2/job/start` | 启动一次应用运行 |
 | `job query` | 5.3 查询应用运行结果 | `POST /oapi/dispatch/v2/job/query` | 查询运行状态与输出参数 |
 
@@ -254,4 +265,4 @@ YD_ACCESS_TOKEN="$TOKEN" "$PY" scripts/yd.py job query --job-uuid <uuid>
 
 ## 当前边界
 
-已实现：配置管理、`auth check` / `auth token`、`robot info` / `robot tasks`、`account list`、`app list` / `app runs`、`job start` / `job query`。机器人全量列表、调度计划列表、重试/停止、运行日志、文件上传、工作队列、回调、常驻 HTTP 服务均**未实现**，按 `docs/product-design.md` 的推迟清单逐项迭代。
+已实现：配置管理、`auth check` / `auth token`、`robot info` / `robot recommend` / `robot tasks`、`account list`、`app list` / `app runs`、`job start` / `job query`。机器人全量列表、调度计划列表、重试/停止、运行日志、文件上传、工作队列、回调、常驻 HTTP 服务均**未实现**，按 `docs/product-design.md` 的推迟清单逐项迭代。

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime
 from typing import Any
 
@@ -80,16 +82,61 @@ def parse_datetime_text(value: str | None, *, field: str = "时间") -> str | No
 
 
 # 预览默认掩码：命中这些词根的字段整体隐藏，accessKeyId 这类标识保留首尾各 4 位
-FULL_MASK_WORDS = ("secret", "password", "token", "credential")
+FULL_MASK_WORDS = (
+    "secret", "password", "passwd", "pwd", "token", "credential", "apikey",
+    "密码", "口令", "密钥", "秘钥", "令牌", "凭证", "验证码",
+)
 PARTIAL_MASK_WORDS = ("accesskeyid", "accesskey", "appkey")
+
+_SECRET_ASSIGNMENT = re.compile(
+    r"""(?i)((?:secret|password|passwd|pwd|token|credential|api[_ -]?key|access[_ -]?key(?:id)?|"""
+    r"""密码|口令|密钥|秘钥|令牌|凭证|验证码)["']?\s*[:=：]\s*|bearer\s+)"""
+    r"""(?:"[^"]*"|'[^']*'|[^\s&;,，；}]+)"""
+)
+
+
+def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """清理诊断消息中的明文回显与带标签的凭据。"""
+    for secret in secrets:
+        if len(secret) >= 4:
+            text = text.replace(secret, "***")
+        elif secret:
+            text = re.sub(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", "***", text)
+    return _SECRET_ASSIGNMENT.sub(r"\1***", text)
+
+
+def redact_diagnostics(value: Any, secrets: tuple[str, ...] = ()) -> Any:
+    """同时处理结构化字段与接口备注、错误消息等自由文本。"""
+    def clean(item: Any) -> Any:
+        if isinstance(item, dict):
+            return {
+                key: v if key in {"submissionStatus", "jobUuid", "idempotentUuid", "kind", "type", "reason", "status"}
+                else clean(v)
+                for key, v in item.items()
+            }
+        if isinstance(item, list):
+            return [clean(v) for v in item]
+        if isinstance(item, str):
+            return redact_text(item, secrets)
+        return item
+
+    return clean(sanitize_for_preview(value))
 
 
 def _mask_field(key: str, value: Any) -> Any:
-    lowered = str(key).lower()
+    lowered = re.sub(r"[\s_-]", "", str(key).lower())
     if any(word in lowered for word in FULL_MASK_WORDS):
         return "***" if value else ""
     if any(word in lowered for word in PARTIAL_MASK_WORDS):
         return mask_secret(str(value)) if value else ""
+    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+        try:
+            nested = json.loads(value)
+        except (ValueError, RecursionError):
+            return value
+        masked = sanitize_for_preview(nested)
+        if masked != nested:
+            return json.dumps(masked, ensure_ascii=False)
     return sanitize_for_preview(value)
 
 
@@ -102,7 +149,11 @@ def sanitize_for_preview(value: Any, *, show_secrets: bool = False) -> Any:
     if show_secrets:
         return value
     if isinstance(value, dict):
-        return {key: _mask_field(key, item) for key, item in value.items()}
+        # 影刀 params、inputs、outputs 把真实参数名保存在 name 中。
+        return {
+            key: _mask_field(value.get("name") if key == "value" and value.get("name") else key, item)
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [sanitize_for_preview(item) for item in value]
     return value

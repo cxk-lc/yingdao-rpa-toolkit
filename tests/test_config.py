@@ -174,3 +174,39 @@ def test_resolve_config_target_defaults_to_project_when_git_exists(tmp_path):
     assert scope == "project"
     assert target == tmp_path / ".yingdao" / "config.json"
     assert not target.exists()
+
+
+@pytest.mark.parametrize("url", ["https://other.example", "http://api.yingdao.com", "https://api.yingdao.com:8443"])
+def test_project_url_cannot_retarget_user_credentials(tmp_path, isolated_user_config, url):
+    write(isolated_user_config, {"accessKeyId": "example-id", "accessKeySecret": "hidden"})
+    write(tmp_path / ".yingdao/config.json", {"baseUrl": url})
+    with pytest.raises(ConfigError, match="跨地址"):
+        load_config(env={}, cwd=tmp_path)
+    config = load_config(SimpleNamespace(command="config show"), env={}, cwd=tmp_path)
+    view = config.public_view()
+    assert config.access_key_secret == ""
+    assert set(view["blocked_fields"]) == {"accessKeyId", "accessKeySecret"}
+    assert view["sources"]["accessKeySecret"] == "user"
+    assert view["sources"]["baseUrl"] == "project"
+    assert "hidden" not in json.dumps(view)
+
+
+def test_same_origin_and_explicit_private_credentials(tmp_path, isolated_user_config):
+    write(isolated_user_config, {"baseUrl": "https://CLOUD.example:443/", "accessKeySecret": "mock"})
+    write(tmp_path / ".yingdao/config.json", {"baseUrl": "https://cloud.example", "accessKeyId": "test"})
+    config = load_config(env={}, cwd=tmp_path)
+    assert config.access_key_secret == "mock" and not config.blocked_fields
+    assert config.sources["accessKeyId"] == "project"
+    with pytest.raises(ConfigError):
+        load_config(SimpleNamespace(base_url="https://other.example"), env={}, cwd=tmp_path)
+    config = load_config(SimpleNamespace(base_url="https://other.example", access_token="example"), env={}, cwd=tmp_path)
+    assert config.sources["accessToken"] == "cli"
+    assert not config.access_key_secret
+
+
+@pytest.mark.parametrize("url", ["https://hidden@cloud.example", "https://cloud.example/?token=hidden",
+                                "https://cloud.example/#hidden", "https://cloud.example:hidden"])
+def test_invalid_address_does_not_echo_secrets(tmp_path, isolated_user_config, url):
+    with pytest.raises(ConfigError) as err:
+        load_config(env={"YD_BASE_URL": url}, cwd=tmp_path)
+    assert "hidden" not in str(err.value)

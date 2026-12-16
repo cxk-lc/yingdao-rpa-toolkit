@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from ..config import Config
 from ..errors import (
-    ApiError, ConfigError, JobFailedError, NetworkError, ParamError, PollTimeoutError,
+    ApiError, JobFailedError, NetworkError, ParamError, PollTimeoutError,
     PreconditionError, ToolError,
 )
 from ..logging_setup import get_logger
@@ -345,11 +345,9 @@ def _preview_auto_start(base_body: dict[str, Any], runtime: Runtime) -> dict:
                 body={"status": "idle", "page": 1, "size": 100},
                 show_secrets=runtime.show_secrets,
             ),
-            "followup": {
-                "method": "POST",
-                "url": runtime.config.base_url + START_PATH,
-                "body": followup_body,
-            },
+            "followup": runtime.client.preview(
+                "POST", START_PATH, body=followup_body, show_secrets=runtime.show_secrets
+            ),
             "requested": {"mode": "auto", "queueIfBusy": False},
         },
         "meta": {"base_url": runtime.config.base_url, "dry_run": True},
@@ -360,7 +358,8 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
     # 预览与提交只构造一次，避免调度查询后重读参数文件或发现本地错误。
     interval, max_wait = _poll_settings(args, runtime.config)
     body = build_start_body(args, runtime.config)
-    body.setdefault("idempotentUuid", str(uuid.uuid4()))
+    if "idempotentUuid" not in body:
+        body["idempotentUuid"] = str(uuid.uuid4())
     account = body.get("accountName")
     auto = not (account or body.get("robotClientGroupUuid"))
     queue_if_busy = bool(getattr(args, "queue_if_busy", False))
@@ -398,15 +397,19 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
         body["accountName"] = account
     result: dict[str, Any] = {
         "kind": "job_start",
-        "submissionStatus": "unknown",
+        "submissionStatus": "not_submitted",
         "idempotentUuid": body["idempotentUuid"],
     }
     if dispatch:
         result["dispatch"] = dispatch
 
-    # 进入提交后，除非能确定请求未发送，否则不能提示直接重新启动。
+    def mark_sending() -> None:
+        # 仅标记启动请求，不包含在此之前的鉴权和调度查询。
+        result["submissionStatus"] = "unknown"
+
     try:
-        payload = runtime.client.request("POST", START_PATH, body=body)
+        payload = runtime.client.request("POST", START_PATH, body=body, before_send=mark_sending)
+        result["submissionStatus"] = "unknown"
         result["request_id"] = payload.get("requestId")
         data = payload.get("data")
         job_uuid = data.get("jobUuid") if isinstance(data, dict) else None
@@ -429,13 +432,14 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
 
         if result["submissionStatus"] == "submitted":
             recovery = "任务已提交，请用 job query --job-uuid 查询原任务，不要重复启动。"
-        elif isinstance(error, ConfigError):
-            result["submissionStatus"] = "not_submitted"
-            recovery = "配置校验失败，未提交。"
+        elif result["submissionStatus"] == "not_submitted":
+            recovery = "未发送启动请求。"
         else:
             recovery = "提交结果未知，请先核对运行记录，禁止自动重发。确认需要重试时复用原 idempotentUuid。"
         error.data = {**(error.data or {}), **result}
-        error.hint = recovery + (error.hint or "") if result["submissionStatus"] != "unknown" else recovery
+        if result["submissionStatus"] != "unknown" and error.hint:
+            recovery += error.hint
+        error.hint = recovery
         if error is exc:
             raise
         raise error from exc

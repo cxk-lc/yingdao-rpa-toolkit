@@ -43,6 +43,8 @@
 
 `config_path` 为空表示四层都没有配置文件，当前使用默认值。
 
+`sources` 按字段给出 cli、env、explicit、project、user 或 default。`blocked_fields` 列出被隔离的凭据字段，不含原值。凭据只绑定本层的 API 地址，未设置时按公有云处理。协议、主机或端口不同均不跨层继承，重定向也不会跟随。专有云使用 HTTPS，在同一配置文件填地址和密钥，或配套使用 `YD_BASE_URL` 与 `YD_ACCESS_TOKEN`，或同时传 `--base-url` 和 `--access-token`。切换环境后先看 `config show`。未使用的凭据冲突不会阻止其他已正确绑定的凭据。
+
 ## 3. token 的获取、传递与失效
 
 ### 3.1 两个命令的分工
@@ -52,7 +54,7 @@
 | `auth check` | 验证凭据是否可用；确认能换到 token | 脱敏 token、有效期、来源 |
 | `auth token` | 取一个可用的完整 token，交给后续命令/工具 | `data.access_token`（完整） |
 
-两者都调用 `GET /oapi/token/v2/token/create`，但**都不会把 token 写到磁盘**。
+`auth check` 使用 AK/SK 请求新令牌，不校验已有令牌。`auth token` 优先返回显式传入的令牌，未传时才调用 `GET /oapi/token/v2/token/create`。两者均不保存令牌。日志和错误输出会清理常见凭据回显，调试时也不输出原始异常响应或堆栈。`job` 结果中的敏感输入输出按参数名脱敏后再显示或保存。自定义字段与自由文本可能仍含业务信息，分享前需复核。
 
 ### 3.2 不落盘 + 直接传递
 
@@ -80,7 +82,7 @@ YD_ACCESS_TOKEN="$TOKEN" "$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid <
 
 ### 3.4 预览中的密钥掩码
 
-`--dry-run` 只输出请求预览，不发真实请求，且 `query` / `body` 会递归掩码：
+`--dry-run` 只输出请求预览，不发真实请求。不能与 `--save` 或 `--log-file` 一起使用，冲突时退出码为 2，不创建文件。预览的主请求、后续请求和回退数据都按同一规则脱敏，应用参数按 `name` 识别 `value`，包含密码、口令、密钥、令牌、凭证等名称。`query` / `body` 会递归掩码：
 
 | 字段 | 默认输出 | 说明 |
 |---|---|---|
