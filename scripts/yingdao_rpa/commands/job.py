@@ -11,11 +11,15 @@ from __future__ import annotations
 import argparse
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
 from ..config import Config
-from ..errors import JobFailedError, ParamError, PollTimeoutError, PreconditionError
+from ..errors import (
+    ApiError, ConfigError, JobFailedError, NetworkError, ParamError, PollTimeoutError,
+    PreconditionError, ToolError,
+)
 from ..logging_setup import get_logger
 from ..runtime import Runtime
 from ..scheduling import ROBOT_LIST_PATH, select_robot
@@ -76,7 +80,7 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
         help="应用参数，可重复；TYPE 取 str/int/float/bool/file，默认 str",
     )
     start.add_argument("--params-file", help="参数 JSON 文件（对象或 {name,value,type} 数组）")
-    start.add_argument("--idempotent-uuid", help="幂等 uuid，长度不超过 36 位")
+    start.add_argument("--idempotent-uuid", help="幂等 uuid（最多 36 位），默认生成；同次提交重试须复用")
     start.add_argument("--priority", choices=PRIORITIES, help="排队优先级，默认 middle")
     start.add_argument("--wait-timeout-seconds", type=int, help="排队等待超时（60~950400 秒）")
     start.add_argument("--run-timeout", type=int, help="运行超时（60~950400 秒，需客户端 5.10+）")
@@ -258,8 +262,8 @@ def build_start_body(
 
 
 # ---------------------------------------------------------------- 查询与轮询
-def query_once(client: Any, job_uuid: str) -> dict[str, Any]:
-    payload = client.request("POST", QUERY_PATH, body={"jobUuid": job_uuid})
+def query_once(client: Any, job_uuid: str, *, deadline: float | None = None) -> dict[str, Any]:
+    payload = client.request("POST", QUERY_PATH, body={"jobUuid": job_uuid}, deadline=deadline)
     data = payload.get("data")
     if not isinstance(data, dict):
         raise JobFailedError(
@@ -280,20 +284,28 @@ def poll_job(
 ) -> dict[str, Any]:
     deadline = time.monotonic() + max_wait
     attempts = 0
-    while True:
+    job: dict[str, Any] = {}
+    while time.monotonic() < deadline:
         attempts += 1
-        job = query_once(client, job_uuid)
+        try:
+            job = query_once(client, job_uuid, deadline=deadline)
+        except (NetworkError, PollTimeoutError):
+            if time.monotonic() < deadline:
+                raise
+            break
         status = str(job.get("status") or "")
         logger.info("轮询任务 %s：第 %d 次，状态=%s", job_uuid, attempts, status or "unknown")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         if status in TERMINAL_STATUSES:
             return job
-        if time.monotonic() >= deadline:
-            raise PollTimeoutError(
-                f"等待 {max_wait} 秒后任务仍未进入终态（当前 {status or '未知'}）",
-                data={"jobUuid": job_uuid, "job": job, "attempts": attempts},
-                hint="可稍后用 `job query --job-uuid ...` 再查，或检查机器人是否离线。",
-            )
-        sleep(interval)
+        sleep(min(interval, remaining))
+    raise PollTimeoutError(
+        f"等待已达 {max_wait} 秒（最后状态 {job.get('status') or '未知'}）",
+        data={"jobUuid": job_uuid, "job": job, "attempts": attempts},
+        hint="可稍后用 `job query --job-uuid ...` 再查，或检查机器人是否离线。",
+    )
 
 
 def _split_failure(job: dict[str, Any], job_uuid: str) -> None:
@@ -303,7 +315,7 @@ def _split_failure(job: dict[str, Any], job_uuid: str) -> None:
             f"应用运行结束，状态：{status}（{job.get('statusName') or '-'}）",
             request_id=None,
             data={"kind": "job", "jobUuid": job_uuid, "job": job},
-            hint="查看 remark 与 screenshotUrl 定位失败原因；确认可重试后再发起重试。",
+            hint="查看 remark 与 screenshotUrl 定位失败原因。",
         )
 
 
@@ -348,6 +360,7 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
     # 预览与提交只构造一次，避免调度查询后重读参数文件或发现本地错误。
     interval, max_wait = _poll_settings(args, runtime.config)
     body = build_start_body(args, runtime.config)
+    body.setdefault("idempotentUuid", str(uuid.uuid4()))
     account = body.get("accountName")
     auto = not (account or body.get("robotClientGroupUuid"))
     queue_if_busy = bool(getattr(args, "queue_if_busy", False))
@@ -383,34 +396,49 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
         if not account:
             raise PreconditionError("调度结果缺少机器人账号，已停止启动")
         body["accountName"] = account
-    payload = runtime.client.request("POST", START_PATH, body=body)
-    data = payload.get("data") or {}
-    job_uuid = data.get("jobUuid")
     result: dict[str, Any] = {
         "kind": "job_start",
-        "jobUuid": job_uuid,
-        "idempotentFlag": data.get("idempotentFlag"),
-        "request_id": payload.get("requestId"),
+        "submissionStatus": "unknown",
+        "idempotentUuid": body["idempotentUuid"],
     }
     if dispatch:
         result["dispatch"] = dispatch
 
-    if args.wait:
-        if not job_uuid:
-            raise JobFailedError(
-                "启动成功但响应缺少 jobUuid，无法继续等待",
-                request_id=payload.get("requestId"),
-            )
-        job = poll_job(
-            runtime.client,
-            str(job_uuid),
-            interval=interval,
-            max_wait=max_wait,
-        )
-        result["job"] = job
-        _split_failure(job, str(job_uuid))
+    # 进入提交后，除非能确定请求未发送，否则不能提示直接重新启动。
+    try:
+        payload = runtime.client.request("POST", START_PATH, body=body)
+        result["request_id"] = payload.get("requestId")
+        data = payload.get("data")
+        job_uuid = data.get("jobUuid") if isinstance(data, dict) else None
+        if not isinstance(job_uuid, str) or not job_uuid.strip():
+            raise ApiError("启动响应缺少有效的 jobUuid", request_id=result["request_id"])
+        result.update(submissionStatus="submitted", jobUuid=job_uuid, idempotentFlag=data.get("idempotentFlag"))
 
-    return {"data": result, "meta": runtime.client.last_meta.to_dict()}
+        if args.wait:
+            job = poll_job(runtime.client, job_uuid, interval=interval, max_wait=max_wait)
+            result["job"] = job
+            _split_failure(job, job_uuid)
+        return {"data": result, "meta": runtime.client.last_meta.to_dict()}
+    except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, ToolError):
+            error = exc
+        elif isinstance(exc, KeyboardInterrupt):
+            error = NetworkError("操作已被用户中断")
+        else:
+            error = ApiError(f"处理启动结果时发生异常（{type(exc).__name__}）")
+
+        if result["submissionStatus"] == "submitted":
+            recovery = "任务已提交，请用 job query --job-uuid 查询原任务，不要重复启动。"
+        elif isinstance(error, ConfigError):
+            result["submissionStatus"] = "not_submitted"
+            recovery = "配置校验失败，未提交。"
+        else:
+            recovery = "提交结果未知，请先核对运行记录，禁止自动重发。确认需要重试时复用原 idempotentUuid。"
+        error.data = {**(error.data or {}), **result}
+        error.hint = recovery + (error.hint or "") if result["submissionStatus"] != "unknown" else recovery
+        if error is exc:
+            raise
+        raise error from exc
 
 
 def run_query(args: argparse.Namespace, runtime: Runtime) -> dict:

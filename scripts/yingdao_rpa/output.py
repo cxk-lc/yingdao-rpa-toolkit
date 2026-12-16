@@ -65,6 +65,9 @@ def make_error(
     elapsed_ms: int,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
+    data = error.data
+    if command == "job start":
+        data = {"submissionStatus": "not_submitted", **(data or {})}
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": False,
@@ -73,7 +76,7 @@ def make_error(
         "finished_at": now_iso(),
         "elapsed_ms": elapsed_ms,
         "error": error.to_dict(),
-        "data": error.data,
+        "data": data,
         "warnings": warnings or [],
     }
 
@@ -114,6 +117,11 @@ def render_text(payload: dict[str, Any]) -> str:
         if error.get("request_id"):
             lines.append(f"  requestId：{error['request_id']}")
         data = payload.get("data")
+        if isinstance(data, dict) and data.get("submissionStatus"):
+            lines.append(f"  提交状态：{data['submissionStatus']}")
+            for key in ("jobUuid", "idempotentUuid"):
+                if data.get(key):
+                    lines.append(f"  {key}={data[key]}")
         if isinstance(data, dict) and data.get("job"):
             job = data["job"] or {}
             lines.append(f"  任务状态：{job.get('status')}（{job.get('statusName') or '-'}）")
@@ -302,6 +310,7 @@ def render_text(payload: dict[str, Any]) -> str:
             parts = [
                 f"jobUuid={data['jobUuid']}",
                 f"idempotent={data.get('idempotentFlag')}",
+                f"idempotentUuid={data.get('idempotentUuid')}",
             ]
             if dispatch:
                 parts.append(

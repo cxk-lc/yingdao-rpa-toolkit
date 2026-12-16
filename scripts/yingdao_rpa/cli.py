@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         if exc.hint:
             print(f"  提示：{exc.hint}", file=sys.stderr)
     except KeyboardInterrupt:
-        error = NetworkError("操作已被用户中断", hint="可重新执行同一命令。")
+        error = NetworkError("操作已被用户中断", hint="先核对操作状态。启动任务请查询运行记录，避免重复提交。")
         exit_code = error.exit_code
         payload = make_error(
             command=_guess_command(argv_list, args),

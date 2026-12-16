@@ -23,6 +23,7 @@ from .errors import (
     ApiError,
     AuthError,
     NetworkError,
+    PollTimeoutError,
 )
 from .logging_setup import get_logger
 from .transport import HttpTransport, RawResponse, encode_json_body
@@ -83,7 +84,7 @@ class YingDaoClient:
         self.last_meta = ApiMeta(base_url=config.base_url)
 
     # ---------------------------------------------------------------- 鉴权
-    def create_token(self) -> TokenInfo:
+    def create_token(self, *, deadline: float | None = None) -> TokenInfo:
         """用 accessKeyId/accessKeySecret 换取 token；只更新内存，不写文件。"""
         require_credentials(self.config)
         payload = self.request(
@@ -95,6 +96,7 @@ class YingDaoClient:
             },
             need_token=False,
             retry_401=False,
+            deadline=deadline,
         )
         data = payload.get("data") or {}
         token = data.get("accessToken")
@@ -119,7 +121,7 @@ class YingDaoClient:
             source="fetched",
         )
 
-    def token_info(self) -> TokenInfo:
+    def token_info(self, *, deadline: float | None = None) -> TokenInfo:
         """返回当前可用 token；有传入或已获取且未过期时直接复用。"""
         if self._token and time.time() < self._token_expires_at:
             if self._token_source == "external":
@@ -135,10 +137,19 @@ class YingDaoClient:
                 expires_at=self._token_expires_at,
                 source="fetched",
             )
-        return self.create_token()
+        return self.create_token(deadline=deadline)
 
-    def token(self) -> str:
-        return self.token_info().access_token
+    def token(self, *, deadline: float | None = None) -> str:
+        return self.token_info(deadline=deadline).access_token
+
+    @staticmethod
+    def _limit(seconds: float, deadline: float | None) -> float:
+        if deadline is None:
+            return seconds
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PollTimeoutError("已到轮询截止时间")
+        return min(seconds, remaining)
 
     # ------------------------------------------------------------ 请求封装
     def _decode(self, raw: RawResponse, path: str) -> dict[str, Any]:
@@ -191,6 +202,7 @@ class YingDaoClient:
         need_token: bool = True,
         retry_401: bool = True,
         retry_429: bool = True,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         url = self.config.base_url + path
         if query:
@@ -206,7 +218,7 @@ class YingDaoClient:
                 data = encode_json_body(body)
                 headers["Content-Type"] = "application/json"
             if need_token:
-                headers["Authorization"] = f"Bearer {self.token()}"
+                headers["Authorization"] = f"Bearer {self.token(deadline=deadline)}"
 
             logger.debug("请求 %s %s", method.upper(), path)
             raw = self.transport.request(
@@ -214,7 +226,7 @@ class YingDaoClient:
                 url,
                 headers=headers,
                 body=data,
-                timeout=self.config.timeout_seconds,
+                timeout=self._limit(self.config.timeout_seconds, deadline),
             )
             logger.debug(
                 "响应 %s %s -> HTTP %s（%sms）",
@@ -230,7 +242,7 @@ class YingDaoClient:
                     attempts_429 += 1
                     delay = self._backoff_seconds(raw, attempts_429)
                     logger.warning("触发限流（429），%.1f 秒后第 %d 次重试", delay, attempts_429)
-                    self._sleep(delay)
+                    self._sleep(self._limit(delay, deadline))
                     continue
                 raise ApiError(
                     payload.get("msg") or "触发接口限流（429）",
@@ -251,7 +263,7 @@ class YingDaoClient:
                         )
                     refreshed = True
                     logger.info("accessToken 已失效，重新获取后重试一次")
-                    self.create_token()
+                    self.create_token(deadline=deadline)
                     continue
                 raise AuthError(
                     payload.get("msg") or "接口未授权（401）",

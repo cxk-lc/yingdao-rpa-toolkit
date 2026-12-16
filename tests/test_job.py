@@ -178,13 +178,43 @@ def test_poll_until_finish():
     assert sleeps == [5, 5]
 
 
-def test_poll_timeout_keeps_last_status():
+def test_poll_timeout_keeps_last_status(monkeypatch):
     client = FakeClient([{"status": "waiting"}])
+    clock = [0.0]
+    monkeypatch.setattr("yingdao_rpa.commands.job.time.monotonic", lambda: clock[0])
+
+    def advance(seconds):
+        clock[0] += seconds
 
     with pytest.raises(PollTimeoutError) as excinfo:
-        poll_job(client, "j-1", interval=5, max_wait=0, sleep=lambda _: None)
+        poll_job(client, "j-1", interval=30, max_wait=1, sleep=advance)
 
     assert excinfo.value.data["job"]["status"] == "waiting"
+    assert clock == [1.0] and client.calls == 1
+
+
+def test_poll_deadline_limits_token_and_backoff(monkeypatch, fake_config, response_factory):
+    from yingdao_rpa.client import YingDaoClient
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("yingdao_rpa.client.logger", Mock())
+    clock = [10.0]
+    monkeypatch.setattr("yingdao_rpa.commands.job.time.monotonic", lambda: clock[0])
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    transport = Mock()
+    transport.request.side_effect = [
+        response_factory(200, {"success": True, "data": {"accessToken": "mock"}}),
+        response_factory(429, {"code": 429}, {"Retry-After": "30"}),
+    ]
+    client = YingDaoClient(fake_config, transport=transport, sleep=advance)
+    with pytest.raises(PollTimeoutError) as excinfo:
+        poll_job(client, "j-1", interval=30, max_wait=2, sleep=advance)
+    assert clock[0] == 12
+    assert excinfo.value.data["jobUuid"] == "j-1"
+    assert [c.kwargs["timeout"] for c in transport.request.call_args_list] == [2, 2]
 
 
 def test_failed_terminal_status_raises_with_data():

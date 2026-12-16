@@ -66,7 +66,7 @@
 | `app runs` | `{kind:"app_run_list", items:[...statusName], count, page, nextMinId, filters, requested}` |
 | `account list` | `{kind:"account_list", items:[...], count, page:{total,size,page,pages}, filters, requested}` |
 | `robot recommend` | `{kind:"robot_recommendation",appId,recommendation,idleCandidates,busyCandidates,warnings}`；只读，无空闲时 recommendation 为 null |
-| `job start` | `{kind:"job_start", jobUuid, idempotentFlag, request_id, dispatch?}`；`dispatch` 含 `accountName/statusName/reason/successCount/idleCandidates/warnings`；加 `--wait` 时多一个 `job` |
+| `job start` | `{kind:"job_start", submissionStatus, jobUuid, idempotentUuid, idempotentFlag, request_id, dispatch?}`；`dispatch` 含 `accountName/statusName/reason/successCount/idleCandidates/warnings`；加 `--wait` 时多一个 `job` |
 | `job query` | `{kind:"job", jobUuid, job}` |
 | 任意 `--dry-run` | `{kind:"request_preview", request:{method,url,query,body,headers}}`：`headers` 恒存在（`Accept`，有 body 时加 `Content-Type`，需 token 时加 `Authorization: Bearer <accessToken>`）；`body` 无请求体时为 `null`；`query`/`body` 默认掩码。`robot info` 无 `@` 且无 `--suffix` 时返回两段式预览（`resolution:"account-lookup"` + `followup`）；`job start` 未指定目标且无配置默认值或使用 `--auto-robot` 时返回 `resolution:"auto-robot"` + 空闲机器人查询 `request` + `<selected-account>` 占位 `followup`；`config init` 为本地写盘预览（`method:"WRITE"`、`url` 为目标路径、`body.exists` 指示是否已存在），**不创建任何文件** |
 
@@ -75,7 +75,7 @@
 
 | 退出码 | 含义 | 典型 `error.type` |
 |---|---|---|
-| 0 | 成功（job 类要求终态 `finish`） | — |
+| 0 | 调用成功（已提交或非终态查询也可返回 0） | — |
 | 1 | 接口或业务错误 | `ApiError` |
 | 2 | 参数或配置错误（未发请求） | `ParamError` / `ConfigError` |
 | 3 | 鉴权失败 | `AuthError` |
@@ -84,6 +84,8 @@
 | 6 | 前置条件不满足（如调度忙碌需用户决策） | `PreconditionError` |
 
 ## 5. 任务状态
+
+`job start` 的 `data.submissionStatus` 为 `not_submitted`（本地失败、调度未通过）、`unknown`（提交结果待核实，含缺失 jobUuid）或 `submitted`（已取得 jobUuid）。预览不提交。首次启动默认生成幂等 UUID，客户端内部重试复用同一请求体。跨命令重试同次提交须显式传原 `--idempotent-uuid` 并保持目标与参数不变。结果未知先核对记录，不自动重发。已有 jobUuid 只查询原任务。
 
 终态：`finish`、`stopped`、`error`、`skipped`、`cancel`。
 非终态：`created`、`waiting`、`running`、`stopping`。

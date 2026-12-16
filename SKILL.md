@@ -116,13 +116,19 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 长流程建议分两步：先 `job start` 拿 `jobUuid`，再由用户决定何时 `job query --wait`，避免单条命令长时间阻塞。
 
+### 启动异常恢复
+
+- 先看 `data.submissionStatus`。`not_submitted` 表示未提交，按错误或调度决策处理。
+- `submitted` 表示已提交。即使退出码非零也要保留并告知 `jobUuid`。等待中断、超时、鉴权或网络故障只恢复 `job query`，禁止重跑启动命令。
+- `unknown` 或未收到完整响应时，先按应用、机器人和时间核对运行记录。不得自动重发。用户确认重试同一次提交时，必须复用原 `--idempotent-uuid`、目标和参数，不能生成新值。找不到原值时先人工核实。独立新任务才用新值。
+
 ## 关键参数
 
 - `--app-id`（别名 `--robot-uuid`）：**应用 uuid（appId）**，不是机器人 uuid。
 - `--account-name` / `--robot-group-uuid` / `--auto-robot`：三者只能选一个；都为空时先用配置默认值，仍为空则自动选空闲机器人。
 - `--param NAME=VALUE[:TYPE]`：可重复；`TYPE` 取 `str/int/float/bool/file`，默认 `str`。
 - `--params-file`：参数 JSON（对象，或 `{name,value,type}` 数组），适合参数很多的场景。
-- `--idempotent-uuid`：不超过 36 位；网络超时重发时避免重复启动。
+- `--idempotent-uuid`：不超过 36 位。每次独立启动默认生成新值，建议预览后将同一值显式传给正式提交。
 - `--priority` / `--wait-timeout-seconds` / `--run-timeout` / `--execute-scope`：透传接口同名字段。
 - `--access-token`：直接使用已有 token（优先于凭据）；也可用 `YD_ACCESS_TOKEN` 传入。token 只在内存，不写文件。
 - `robot info --name`：机器人账号名；不带 `@企业标识` 时，先查企业账号取 `loginAccount`，查不到再回退 `--suffix` / 配置 `enterpriseSuffix`；都没有则本地拦截。
