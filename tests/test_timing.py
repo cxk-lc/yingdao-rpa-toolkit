@@ -17,6 +17,8 @@ def timed_cli(monkeypatch, isolated_user_config, tmp_path, response_factory, cap
     clock = [0.]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+
     def advance(seconds):
         clock[0] += seconds
     monkeypatch.setattr(time, "sleep", advance)
@@ -99,3 +101,14 @@ def test_delay_fails_before_submission(timed_cli, args):
     code, out, times = timed_cli(args)
     assert code == 2 and times["http_request_count"] == 0
     assert out["data"]["submissionStatus"] == "not_submitted"
+
+
+def test_short_run_comparison_under_same_simulated_conditions(timed_cli):
+    # 模拟一个在第 3 秒结束的任务，比较立即查询和第 5 秒首次查询。
+    submit = (.125, {"jobUuid": "comparison"})
+    finished = (.125, {"status": "finish"})
+    first = (.125, {"status": "running"})
+    old = timed_cli(START, AUTH, submit, first, finished)[2]
+    new = timed_cli(START + ["--first-query-delay", "5"], AUTH, submit, finished)[2]
+    assert (old["poll_count"], new["poll_count"]) == (2, 1)
+    assert old["total_ms"] - new["total_ms"] == 25125

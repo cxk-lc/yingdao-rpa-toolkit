@@ -61,7 +61,7 @@ def _guess_command(argv: Sequence[str], args: argparse.Namespace | None) -> str:
     known = {
         "auth token", "auth check", "config show", "config init", "robot info",
         "robot tasks", "robot recommend", "account list", "app list", "app runs",
-        "job start", "job query",
+        "job prepare", "job start", "job query",
     }
     return command if command in known else ""
 
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
 
     started_at = now_iso()
-    started = time.monotonic()
+    started = time.perf_counter()
     args: argparse.Namespace | None = None
     clean = redact_diagnostics
     timing = Timings() if "--timing" in argv_list else None
@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             warnings=[] if args.quiet else list(result.get("warnings") or []),
             meta=normalize_meta(result.get("meta") or client.last_meta.to_dict()),
             started_at=started_at,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
         )
     except ToolError as exc:
         exit_code = exc.exit_code
@@ -125,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             command=_guess_command(argv_list, args),
             error=exc,
             started_at=started_at,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
         )
     except KeyboardInterrupt:
         error = NetworkError("操作已被用户中断", hint="先核对操作状态。启动任务请查询运行记录，避免重复提交。")
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             command=_guess_command(argv_list, args),
             error=error,
             started_at=started_at,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
         )
     except Exception as exc:  # 兜底：保证 stdout 仍是可解析的 JSON
         error = ApiError(
@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             command=_guess_command(argv_list, args),
             error=error,
             started_at=started_at,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
         )
 
     if timing:

@@ -49,9 +49,47 @@ PRIORITIES = ("high", "middle", "low")
 EXECUTE_SCOPES = ("any", "all")
 
 
+def _add_body_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--robot-group-uuid", help="机器人分组 uuid（与 --account-name 二选一）")
+    parser.add_argument(
+        "--auto-robot",
+        action="store_true",
+        help="显式强制自动选择机器人（未指定账号/分组时默认就是自动）",
+    )
+    parser.add_argument(
+        "--queue-if-busy",
+        action="store_true",
+        help="指定机器人非空闲时允许排队；默认返回决策请求，由调用方询问用户",
+    )
+    parser.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE[:TYPE]",
+        help="应用参数，可重复；TYPE 取 str/int/float/bool/file，默认 str",
+    )
+    parser.add_argument("--params-file", help="参数 JSON 文件（对象或 {name,value,type} 数组）")
+    parser.add_argument("--idempotent-uuid", help="幂等 uuid（最多 36 位），默认生成；同次提交重试须复用")
+    parser.add_argument("--priority", choices=PRIORITIES, help="排队优先级，默认 middle")
+    parser.add_argument("--wait-timeout-seconds", type=int, help="排队等待超时（60~950400 秒）")
+    parser.add_argument("--run-timeout", type=int, help="运行超时（60~950400 秒，需客户端 5.10+）")
+    parser.add_argument("--execute-scope", choices=EXECUTE_SCOPES, help="分组执行范围 any / all")
+
+
 def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
     parser = subparsers.add_parser("job", help="应用运行（启动 / 查询）")
     actions = parser.add_subparsers(dest="job_action", required=True, metavar="<动作>")
+
+    from .prepare import run_prepare
+
+    prepare = actions.add_parser("prepare", parents=[common], help="只读解析调度目标并预览启动请求")
+    identity = prepare.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--app-name", help="应用完整名称")
+    identity.add_argument("--app-id", "--robot-uuid", help="已知应用 ID，跳过名称查询")
+    prepare.add_argument("--robot-name", "--account-name", dest="account_name", help="编号、名称或完整账号")
+    prepare.add_argument("--parallel-lookups", action="store_true", help="并行查询应用和企业账号")
+    _add_body_options(prepare)
+    prepare.set_defaults(handler=run_prepare, command="job prepare")
 
     start = actions.add_parser("start", parents=[common], help="启动一次应用运行")
     start.add_argument(
@@ -61,31 +99,8 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
         required=True,
         help="应用 uuid（即接口的 robotUuid，不是机器人 uuid）",
     )
-    start.add_argument("--account-name", help="机器人名称（省略时按配置默认值或自动选择；与分组二选一）")
-    start.add_argument("--robot-group-uuid", help="机器人分组 uuid（与 --account-name 二选一）")
-    start.add_argument(
-        "--auto-robot",
-        action="store_true",
-        help="显式强制自动选择机器人（未指定账号/分组时默认就是自动）",
-    )
-    start.add_argument(
-        "--queue-if-busy",
-        action="store_true",
-        help="指定机器人非空闲时允许排队；默认返回决策请求，由调用方询问用户",
-    )
-    start.add_argument(
-        "--param",
-        action="append",
-        default=[],
-        metavar="NAME=VALUE[:TYPE]",
-        help="应用参数，可重复；TYPE 取 str/int/float/bool/file，默认 str",
-    )
-    start.add_argument("--params-file", help="参数 JSON 文件（对象或 {name,value,type} 数组）")
-    start.add_argument("--idempotent-uuid", help="幂等 uuid（最多 36 位），默认生成；同次提交重试须复用")
-    start.add_argument("--priority", choices=PRIORITIES, help="排队优先级，默认 middle")
-    start.add_argument("--wait-timeout-seconds", type=int, help="排队等待超时（60~950400 秒）")
-    start.add_argument("--run-timeout", type=int, help="运行超时（60~950400 秒，需客户端 5.10+）")
-    start.add_argument("--execute-scope", choices=EXECUTE_SCOPES, help="分组执行范围 any / all")
+    start.add_argument("--account-name", help="机器人完整账号")
+    _add_body_options(start)
     start.add_argument("--wait", action="store_true", help="启动后轮询到终态")
     start.add_argument("--first-query-delay", type=int, default=0, help="启动后首次查询前等待的秒数，仅配合 --wait")
     start.add_argument("--interval", type=int, help="轮询间隔秒数，默认取配置 pollIntervalSeconds")
@@ -369,6 +384,17 @@ def _preview_auto_start(base_body: dict[str, Any], runtime: Runtime) -> dict:
     }
 
 
+def _validate_queue(queue_if_busy: bool, auto: bool, account: str | None) -> None:
+    if queue_if_busy:
+        if auto:
+            raise ParamError(
+                "--queue-if-busy 不能用于自动选择模式",
+                hint="自动模式只选择空闲机器人；如需排队，请指定 --account-name 并加 --queue-if-busy。",
+            )
+        if not account:
+            raise ParamError("--queue-if-busy 只能与 --account-name 一起使用")
+
+
 def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
     # 预览与提交只构造一次，避免调度查询后重读参数文件或发现本地错误。
     interval, max_wait = _poll_settings(args, runtime.config)
@@ -380,14 +406,7 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
     auto = not (account or body.get("robotClientGroupUuid"))
     queue_if_busy = bool(getattr(args, "queue_if_busy", False))
 
-    if queue_if_busy:
-        if auto:
-            raise ParamError(
-                "--queue-if-busy 不能用于自动选择模式",
-                hint="自动模式只选择空闲机器人；如需排队，请指定 --account-name 并加 --queue-if-busy。",
-            )
-        if not account:
-            raise ParamError("--queue-if-busy 只能与 --account-name 一起使用")
+    _validate_queue(queue_if_busy, auto, account)
 
     if runtime.dry_run:
         if auto:

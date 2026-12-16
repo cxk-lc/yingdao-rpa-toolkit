@@ -1,10 +1,10 @@
 ---
 name: yingdao-rpa-toolkit
 displayName: 影刀RPA工具包
-description: 通过影刀开放 API 查询应用、机器人状态与任务、只读推荐空闲机器人，按授权触发 RPA 应用并查询结果，覆盖凭据配置、授权获取 token、启动应用（支持参数、优先级、幂等 uuid、干跑预览）、按 jobUuid 查询状态与轮询到终态。当用户要「用影刀/ShadowBot 跑一个应用」「触发影刀 RPA」「看这次运行结果/输出参数」「验证影刀 API 凭据是否有效」时使用。走云端开放 API，不是本地客户端操作。
+description: 通过影刀开放 API 查询应用、机器人状态与任务、只读推荐空闲机器人，按授权触发 RPA 应用并查询结果，支持按名称只读准备调度、分阶段计时，覆盖凭据配置、授权获取 token、启动应用（支持参数、优先级、幂等 uuid、干跑预览）、按 jobUuid 查询状态与轮询到终态。当用户要「用影刀/ShadowBot 跑一个应用」「触发影刀 RPA」「看这次运行结果/输出参数」「验证影刀 API 凭据是否有效」时使用。走云端开放 API，不是本地客户端操作。
 agent_created: true
 metadata:
-  version: "0.1.3"
+  version: "0.1.4"
 ---
 
 # 影刀 RPA 工具包
@@ -64,7 +64,8 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 | 查应用运行历史 | `references/app-list.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" app runs (--app-id ... \| 时间范围)` |
 | 查机器人任务队列 / 历史 job | `references/robot-tasks.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" robot tasks [--status ...]` |
 | 只看候选、推荐机器人、处理忙碌咨询 | `references/robot-scheduling.md` | `"$PY" "$SKILL_DIR/scripts/yd.py" robot recommend --app-id ...` |
-| 触发一次应用运行 | 本文件「标准工作流」 | `"$PY" "$SKILL_DIR/scripts/yd.py" job start ...` |
+| 按名称准备或调度 | 本文件「快速调度」 | `job prepare`，核对后按授权执行 `job start --wait` |
+| 按已知 ID 启动 | 本文件「标准工作流」 | `"$PY" "$SKILL_DIR/scripts/yd.py" job start ...` |
 | 查某次运行的状态/输出/失败原因 | 本文件「标准工作流」 | `"$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid ...` |
 | 字段含义、退出码、JSON 结构 | `references/output-contract.md` | — |
 
@@ -73,6 +74,17 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 - 只问状态、推荐、比较、能否运行或如何排队时，仅查询。推荐需要 appId，缺少时先查应用或请用户明确。没有空闲机器人就报告现状，不能自行排队。
 - 只要预览时使用对应命令的 `--dry-run`，不做真实查询、配置写入或启动。以下示例按需选择，禁止顺序照抄执行。
 - 只有用户明确要求实际运行，且应用、目标（含同意自动选择或指定分组）、参数和执行范围都明确后，才可提交。默认目标也应在计划中说明。分组 all 需用户明确要求全组执行。指定推荐对象时用完整账号，自动选择可能因状态变化选中其他机器人。
+
+## 快速调度
+
+已明确要执行并且目标、参数、范围清楚时，按下面两步处理。状态、推荐、比较、历史查询沿用各自只读命令。仅预览时给命令加 `--dry-run`，禁止真实查询。
+
+1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --timing`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
+2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --timing`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
+
+`job prepare` 的 `data.request` 是启动请求的干跑预览，准备阶段本身允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
+
+需要核对耗时时读取两次返回的顶层 `timings`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
 
 ## 标准工作流
 
@@ -148,7 +160,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 1. **不得编造标识**：`appId`、`robotClientName`、`jobUuid` 必须来自用户明确提供或上游查询结果，不要猜测。
 2. **机器人名称要完整**：企业版账号形如 `ceshi1@csqy1`。用户只给前缀时，先显式 `--suffix`；否则用 `account list` 找对应 `loginAccount`，再回退配置 `enterpriseSuffix`；都没有就停下来让用户补充，**不要猜企业后缀**。
-3. **真实启动前先确认**：遵循上文「操作授权」，信息不全时先复述计划并确认；首次执行先 `--dry-run`。
+3. **真实启动前先确认**：遵循上文「操作授权」，信息不全时先复述计划并确认；首次提交前核对 `job prepare` 生成的启动预览或 `job start --dry-run` 结果。
 4. **忙碌不自动改派**：指定机器人非空闲时，`job start` 返回退出码 6 的 `dispatch_decision`，必须把 `idleCandidates` 给用户选择「排队」或「改派」；不得自行排队或换机器人。
 5. **两个成功要分开看**：接口是否成功看 `success`；任务是否成功看终态 `finish`。终态非 `finish` 时命令退出码为 5。
 6. **token 默认不外泄**：`auth check` 只输出脱敏 token。唯一例外是 `auth token`——它的用途就是交付完整 token，必须**直接传给下一条命令**（`--access-token` / `YD_ACCESS_TOKEN`），不得写入文件、日志或回复正文，也不得使用 `--save`。`--dry-run` 预览同样默认掩码（`secret`/`token` 类字段为 `***`，`accessKeyId` 为 `abcd****wxyz`）；只有用户明确要求核对原文时才加 `--show-secrets`。
@@ -196,7 +208,7 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 ## 当前版本边界
 
-已实现：`config init/show`、`auth check`、`auth token`、`robot info`、`robot recommend`、`robot tasks`、`account list`、`app list`、`app runs`、`job start`（含自动选机器人与忙碌决策）、`job query`。
+已实现：`config init/show`、`auth check`、`auth token`、`robot info`、`robot recommend`、`robot tasks`、`account list`、`app list`、`app runs`、`job prepare`、`job start`（含自动选机器人与忙碌决策）、`job query`。
 未实现（后续迭代）：机器人全量列表、调度计划列表、`job retry/stop`、运行日志、文件上传、工作队列、回调、RPA 账号增删改/重置密码、HTTP 常驻服务。
 
 ## 资源索引

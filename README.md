@@ -116,7 +116,18 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 - `.env`、`.yingdao/` 已在 `.gitignore` 中，不会被提交。
 - 私有化部署只改 `baseUrl` 为专属域名，不要带 `/oapi` 路径。
 
-## 命令清单（v0.1.3）
+## 快速调度
+
+已明确要执行并且目标、参数、范围清楚时，按下面两步处理。状态、推荐、比较、历史查询沿用各自只读命令。仅预览时给命令加 `--dry-run`，禁止真实查询。
+
+1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --timing`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
+2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --timing`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
+
+`job prepare` 的 `data.request` 是启动请求的干跑预览，准备阶段本身允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
+
+需要核对耗时时读取两次返回的顶层 `timings`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
+
+## 命令清单（v0.1.4）
 
 | 命令                                                                                  | 作用                              |
 | ----------------------------------------------------------------------------------- | ------------------------------- |
@@ -130,10 +141,11 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 | `account list [--keyword ...] [--phone ...] [--account-type basic\|senior] [--all]` | 分页查询 RPA 企业账号，支持时间范围筛选          |
 | `app list [--app-name ...] [--owner ...] [--all]`                                     | 分页查询应用列表，可用于找 `appId`            |
 | `app runs --app-id ... [--begin-date ...] [--end-date ...] [--all]`                   | 查询应用运行历史；应用与时间至少给一个，时间跨度≤7 天    |
+| `job prepare (--app-name NAME \| --app-id ID) [--robot-name NAME]` | 只读解析名称并生成启动预览 |
 | `job start --app-id ... [--account-name ... \| --robot-group-uuid ... \| --auto-robot] [--queue-if-busy] ...` | 启动一次应用运行；无显式或默认目标时自动选空闲机器人，忙碌时返回决策请求 |
 | `job query --job-uuid ... [--wait]`                                                 | 查询运行状态与输出参数                     |
 
-全局参数：`--dry-run`、`--format json|text`、`--save <file>`、`--access-token <token>`、`--debug`、`--log-file <file>`、`--timeout`。
+全局参数：`--timing`、`--dry-run`、`--format json|text`、`--save <file>`、`--access-token <token>`、`--debug`、`--log-file <file>`、`--timeout`。
 
 ## 安全使用
 
@@ -265,4 +277,4 @@ YD_ACCESS_TOKEN="$TOKEN" "$PY" scripts/yd.py job query --job-uuid <uuid>
 
 ## 当前边界
 
-已实现：配置管理、`auth check` / `auth token`、`robot info` / `robot recommend` / `robot tasks`、`account list`、`app list` / `app runs`、`job start` / `job query`。机器人全量列表、调度计划列表、重试/停止、运行日志、文件上传、工作队列、回调、常驻 HTTP 服务均**未实现**，按 `docs/product-design.md` 的推迟清单逐项迭代。
+已实现：配置管理、`auth check` / `auth token`、`robot info` / `robot recommend` / `robot tasks`、`account list`、`app list` / `app runs`、`job prepare` / `job start` / `job query`。机器人全量列表、调度计划列表、重试/停止、运行日志、文件上传、工作队列、回调、常驻 HTTP 服务均**未实现**，按 `docs/product-design.md` 的推迟清单逐项迭代。

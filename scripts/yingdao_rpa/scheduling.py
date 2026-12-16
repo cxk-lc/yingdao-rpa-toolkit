@@ -144,6 +144,13 @@ def find_robot(client: Any, app_id: str, account_name: str) -> dict[str, Any]:
                 "instructions": "请让用户确认机器人账号，或改用 --auto-robot。",
             },
         )
+    actual = str(data.get("robotClientName") or "")
+    if actual.casefold() != account_name.casefold():
+        raise PreconditionError(
+            "机器人查询结果与指定账号不一致，已停止调度",
+            data={"kind": "dispatch_decision", "reason": "robot_mismatch",
+                  "requestedRobot": {"accountName": account_name}},
+        )
     return _robot_view(data)
 
 

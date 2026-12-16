@@ -66,7 +66,7 @@ def make_error(
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     data = error.data
-    if command == "job start":
+    if command in ("job start", "job prepare"):
         data = {"submissionStatus": "not_submitted", **(data or {})}
     return {
         "schema_version": SCHEMA_VERSION,
@@ -133,6 +133,9 @@ def render_text(payload: dict[str, Any]) -> str:
     # 预览必须最先判定：否则会落入各命令的常规分支，出现"鉴权成功""无应用"等误导性文案
     if isinstance(data, dict) and data.get("kind") == "request_preview":
         return _render_preview(data)
+
+    if command == "job prepare":
+        return "调度准备完成，未提交。启动预览 " + json.dumps(data["request"], ensure_ascii=False)
 
     if command == "robot recommend":
         selected = data.get("recommendation") or {}

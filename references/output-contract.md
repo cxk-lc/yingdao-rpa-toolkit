@@ -113,3 +113,20 @@ YD_ACCESS_TOKEN="$TOKEN" "$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid <
 
 加 `--dry-run` 时 text 模式不再输出 token，而是输出预览文本（以 `[预览]` 开头），避免把"空输出"误当成空 token。
 
+## 调度准备与计时
+
+`job prepare` 成功时 `data.kind=job_prepare`，`ready=true` 仅表示预览已生成。返回 `application`、`robot`、`params`、`request`、`idempotentUuid`、`parallelLookups` 和 `submissionStatus=not_submitted`。自动模式用占位账号，分组模式保留分组 ID。并行查询时 meta 对应应用查询。歧义时退出 6，最多返回 20 个候选，账号候选仅含登录名。离线预览返回 request_preview、lookups、ready=false，不访问接口。
+
+启用 `--timing` 后 JSON 顶层增加 `timings`。文本模式将计时写入 stderr。失败、中断保留已经记录的数字，服务器时间缺失或异常时返回 null。
+
+| 字段 | 计时口径 |
+|---|---|
+| total_ms | 等于 elapsed_ms，从解析参数到生成返回数据，排除进程启动、打印和 AI 交互 |
+| config_ms / prepare_ms | 本地配置加载与启动请求构造 |
+| auth_ms / app_lookup_ms / account_lookup_ms | 鉴权、应用列表、企业账号列表的 HTTP 传输累计值 |
+| robot_check_ms / submit_ms / query_ms / other_http_ms | 单台机器人预检、提交、回查和其他 HTTP 传输，不含退避 |
+| first_query_delay_ms / poll_sleep_ms / retry_wait_ms | 首查等待、后续轮询等待、429 退避 |
+| http_request_count / poll_count | 实际 HTTP 尝试次数含重试、逻辑任务查询次数 |
+| robot_queue_ms / robot_run_ms | 服务端创建到开始、开始到结束的时间差，受时间戳精度限制 |
+
+各耗时单位为毫秒。并行阶段可能重叠，服务端耗时独立展示，不能直接求和。

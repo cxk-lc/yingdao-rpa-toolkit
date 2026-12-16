@@ -44,7 +44,7 @@ def test_version_exits_zero(capsys):
         main(["--version"])
 
     assert excinfo.value.code == 0
-    assert "0.1.3" in capsys.readouterr().out
+    assert "0.1.4" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("kind", ["api", "invalid-json", "unexpected"])

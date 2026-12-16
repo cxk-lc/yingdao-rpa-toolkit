@@ -87,6 +87,17 @@ class YingDaoClient:
         self.last_meta = ApiMeta(base_url=config.base_url)
         self._sensitive_params: tuple[str, ...] = ()
 
+    def lookup_client(self) -> YingDaoClient:
+        """同环境并行只读查询独享传输、响应元数据和计时器，复制有效令牌及来源。"""
+        info = self.token_info()
+        other = YingDaoClient(self.config)
+        other._token = info.access_token
+        other._token_source = info.source
+        other._token_expires_at = info.expires_at
+        if self.timing:
+            other.timing = Timings()
+        return other
+
     def clean_diagnostics(self, value: Any) -> Any:
         return redact_diagnostics(value, self._diagnostic_secrets())
 

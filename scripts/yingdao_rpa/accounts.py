@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import re
+
 ACCOUNT_SUFFIX_HINT = (
     "请提供完整名称（如 ceshi1@csqy1），"
     "或在配置中设置 enterpriseSuffix（如 @csqy1），"
@@ -52,3 +54,9 @@ def resolve_account_name(name: str, suffix: str | None = "") -> str:
     if not normalized:
         raise ValueError("机器人名称缺少企业账号后缀")
     return f"{text}{normalized}"
+
+
+def robot_number(name: str) -> str | None:
+    """只认独立编号或完整的机器人编号写法，不能用子串匹配。"""
+    match = re.fullmatch(r"(?:机器人([0-9]+)号?|([0-9]+)号(?:机器人)?|([0-9]+)机器人)", re.sub(r"\s+", "", name))
+    return next((v for v in match.groups() if v), None) if match else None

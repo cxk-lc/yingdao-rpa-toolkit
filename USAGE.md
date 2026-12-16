@@ -1,6 +1,6 @@
 # 影刀RPA工具包 · 使用说明
 
-> 适用版本：`yingdao-rpa-toolkit 0.1.3`｜12 条叶子命令｜走云端开放 API，不操作本机影刀客户端
+> 适用版本：`yingdao-rpa-toolkit 0.1.4`｜13 条叶子命令｜走云端开放 API，不操作本机影刀客户端
 > 命令速查见 README「命令清单」；本文讲**怎么用**：先讲怎么用一句话驱动它，再讲命令行逐条怎么敲。
 
 ---
@@ -15,7 +15,7 @@
 | **机器人 accountName** | 真正执行流程的那台机器账号，形如 `机器人7号@abc`  | 控制台「机器人管理」，或 `robot info` 回显 | `job start --account-name` |
 | **运行 jobUuid**      | 一次具体执行的编号                     | `job start` 返回               | `job query` / `robot tasks` |
 
-一句话链路：**找应用（app list）→ 确认机器人（robot info）→ 启动拿 jobUuid（job start）→ 查结果（job query / robot tasks）**。
+按名称调度优先使用 `job prepare` 和 `job start --wait`。已有任务只使用 `job query` 回查。
 
 > `app list` 可以按名称/所有者筛选应用并拿到 `appId`；机器人支持 `robot info` 单台查询和 `robot recommend` 只读推荐，没有全量列表。
 
@@ -35,12 +35,24 @@
 | `account list` | 分页查 RPA 企业账号             | 只读           |
 | `app list`     | 分页查应用列表，可用于找 `appId`       | 只读           |
 | `app runs`     | 查应用运行历史                   | 只读           |
+| `job prepare` | 按名称或编号准备调度请求 | 只读 |
 | `job start`    | 派发一次真实运行                 | **写：会真的跑流程** |
 | `job query`    | 查某次运行的状态与输出参数            | 只读           |
 
 没有的能力（本版边界）：机器人全量列表、调度计划列表、重试、停止、运行日志、文件上传、工作队列、回调。需要这些时不要期待有隐藏参数。
 
 ---
+
+## 快速调度
+
+已明确要执行并且目标、参数、范围清楚时，按下面两步处理。状态、推荐、比较、历史查询沿用各自只读命令。仅预览时给命令加 `--dry-run`，禁止真实查询。
+
+1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --timing`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
+2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --timing`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
+
+`job prepare` 的 `data.request` 是启动请求的干跑预览，准备阶段本身允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
+
+需要核对耗时时读取两次返回的顶层 `timings`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
 
 ## 2. 准备：配置与凭据
 

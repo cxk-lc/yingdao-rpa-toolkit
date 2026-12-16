@@ -36,15 +36,19 @@ class Timings:
 
     @contextmanager
     def stage(self, key):
-        start = time.monotonic()
+        start = time.perf_counter()
         try:
             yield
         finally:
-            self.values[key] += (time.monotonic() - start) * 1000
+            self.values[key] += (time.perf_counter() - start) * 1000
 
     def request(self, path):
         self.values["http_request_count"] += 1
         return self.stage(HTTP_STAGES.get(path, "other_http_ms"))
+
+    def merge(self, other):
+        for key, value in other.values.items():
+            self.values[key] += value
 
     def snapshot(self, payload):
         data = payload.get("data")

@@ -136,6 +136,7 @@ def query_accounts(
     *,
     page_size: int = LOOKUP_PAGE_SIZE,
     max_pages: int = LOOKUP_MAX_PAGES,
+    require_complete: bool = False,
 ) -> list[dict[str, Any]]:
     """按关键词查询企业账号，供其它命令做 loginAccount 解析。
 
@@ -162,6 +163,8 @@ def query_accounts(
                 break
         elif len(rows) < page_size:
             break
+        if require_complete and page >= max_pages:
+            raise ParamError("账号结果超过查询上限，无法确认唯一性，请指定完整账号")
         page += 1
     return items
 

@@ -95,3 +95,13 @@ def test_package_skill_is_lean(tmp_path):
     body = json.loads(masked.stdout)["data"]["followup"]["body"]
     assert body["params"][0]["value"] == "***" and body["idempotentUuid"]
     assert not (tmp_path / ".yingdao").exists()
+
+    prepared = invoke("job", "prepare", "--app-name", "示例", "--robot-name", "7号",
+                      "--parallel-lookups", "--dry-run", "--timing")
+    assert prepared.returncode == 0
+    payload = json.loads(prepared.stdout)
+    assert not payload["data"]["ready"] and payload["timings"]["http_request_count"] == 0
+    assert len(payload["data"]["lookups"]) == 2
+    delayed = invoke(*start, "--wait", "--first-query-delay", "5", "--timing")
+    assert delayed.returncode == 0 and json.loads(delayed.stdout)["timings"]["poll_count"] == 0
+    assert not (tmp_path / ".yingdao").exists()
