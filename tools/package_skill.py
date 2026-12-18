@@ -75,11 +75,15 @@ def _verify(zip_path: Path, prefix: str) -> list[str]:
     bad: list[str] = []
     for entry in entries:
         parts = entry.split("/")
-        if parts[0] in FORBIDDEN_DIRS:
+        if any(part in FORBIDDEN_DIRS for part in parts):
             bad.append(entry)
         elif entry in FORBIDDEN_NAMES:
             bad.append(entry)
-        elif entry == ".env" or entry.startswith(".env/"):
+        elif any(part.startswith(".env") for part in parts) and entry != ".env.example":
+            bad.append(entry)
+        elif parts[0] == "scripts" and not entry.endswith(".py"):
+            bad.append(entry)
+        elif parts[0] == "references" and not entry.endswith(".md"):
             bad.append(entry)
         elif entry.endswith(".pyc") or "__pycache__" in parts:
             bad.append(entry)

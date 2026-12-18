@@ -182,3 +182,12 @@ def test_parallel_missing_account_keeps_failure_timings(prepare):
     assert out["data"]["submissionStatus"] == "not_submitted"
     calls.clear()
     assert run(BASE + ["--parallel-lookups", "--dry-run"])[0] == 0 and not calls
+
+
+@pytest.mark.parametrize("path,row", [(APP_LIST_PATH, APP), (ACCOUNT_LIST_PATH, ROBOT)])
+def test_inconsistent_total_blocks_prepare(prepare, path, row):
+    run, data, calls = prepare
+    data[path] = lambda n: {"success": True, "data": [row], "page": {"pages": 1, "total": 2}}
+    code, out = run(BASE + ["--format", "compact"])
+    assert code in (2, 6) and out["data"]["submissionStatus"] == "not_submitted"
+    assert not any(c[0] == START_PATH for c in calls)

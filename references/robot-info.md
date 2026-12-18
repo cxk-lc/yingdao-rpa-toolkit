@@ -1,6 +1,6 @@
 # 机器人信息与状态查询
 
-> 命令中的 `$PY` / `$SKILL_DIR` 见 `SKILL.md`「前置约定」；不要 `cd` 到技能目录执行。
+> 命令中的 `$PY` 指 Python 3.10+ 解释器，`$SKILL_DIR` 指本技能目录；不要 `cd` 到技能目录执行。
 
 对应接口文档 **4.2 查询机器人信息**：`POST /oapi/dispatch/v2/client/query`。
 

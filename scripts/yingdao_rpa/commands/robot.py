@@ -17,6 +17,7 @@ from typing import Any
 from ..accounts import ACCOUNT_SUFFIX_HINT, resolve_account_name
 from ..errors import ApiError, ParamError, ToolError
 from ..logging_setup import get_logger
+from ..projection import Window, add_options
 from ..runtime import Runtime
 from ..scheduling import ROBOT_LIST_PATH, ROBOT_PAGE_SIZE, recommend_robot
 from ..utils import parse_datetime_text, sanitize_for_preview
@@ -98,6 +99,7 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
         "--max-pages", type=int, help=f"--all 时最多拉取页数，默认 {DEFAULT_TASK_MAX_PAGES}"
     )
     tasks.add_argument("--query-api", action="store_true", help="查询控制台 API 执行记录列表")
+    add_options(tasks, "robot tasks", DEFAULT_TASK_SIZE)
     tasks.set_defaults(handler=run_tasks, command="robot tasks")
 
 
@@ -503,6 +505,7 @@ def run_tasks(args: argparse.Namespace, runtime: Runtime) -> dict:
     warnings: list[str] = []
     seen: set[str] = set()
     current = args.cursor_id
+    visited = {current}
     fetched_pages = 0
 
     while True:
@@ -515,26 +518,24 @@ def run_tasks(args: argparse.Namespace, runtime: Runtime) -> dict:
         cursor = _task_cursor(data)
         fetched_pages += 1
 
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            key = str(row.get("id") if row.get("id") is not None else row.get("jobUuid"))
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(_task_view(row))
+        window = Window.collect(current, items, rows, seen=seen, fallback="jobUuid", view=_task_view)
+        if window.reached_limit(args):
+            break
 
         has_data = cursor.get("hasData")
         if has_data is False or not rows:
             break
 
         next_cursor = cursor.get("nextId") if direction == "next" else cursor.get("preId")
-        if next_cursor is None or next_cursor == current:
+        if next_cursor is None or next_cursor in visited:
+            window.stop = "cursor_stalled"
             warnings.append("任务队列游标未前进，已停止，避免重复拉取")
             break
         if fetched_pages >= max_pages:
+            window.stop = "max_pages"
             warnings.append(f"已达到 --max-pages={max_pages}，剩余记录未拉取")
             break
+        visited.add(next_cursor)
         current = next_cursor
 
     result = _task_result(
@@ -552,6 +553,7 @@ def run_tasks(args: argparse.Namespace, runtime: Runtime) -> dict:
     )
     return {
         "data": result,
+        "window": window,
         "warnings": warnings,
         "meta": runtime.client.last_meta.to_dict(),
     }

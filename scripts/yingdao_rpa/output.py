@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .compact import compact_payload
 from .errors import ToolError
 from .utils import now_iso
 
@@ -179,6 +180,9 @@ def render_text(payload: dict[str, Any]) -> str:
         # 该命令的 purpose 就是输出可直接传递的 token 原文，便于 shell 管道消费
         return str(data.get("access_token") or "")
 
+    if "complete" in data and ("counted" in data or "returned" in data):
+        return json.dumps(data, ensure_ascii=False, indent=2)
+
     if command == "app list":
         items = data.get("items") or []
         lines = []
@@ -329,18 +333,23 @@ def render_text(payload: dict[str, Any]) -> str:
 
 
 def emit(payload: dict[str, Any], fmt: str = "json", save_path: str | None = None) -> None:
+    if fmt == "compact":
+        payload = compact_payload(payload)
+    if fmt != "text" or save_path:
+        options = {"separators": (",", ":")} if fmt == "compact" else {"indent": 2}
+        serialized = json.dumps(payload, ensure_ascii=False, **options)
     if fmt == "text":
         print(render_text(payload))
         if "timings" in payload:
             print("timings=" + json.dumps(payload["timings"]), file=sys.stderr)
     else:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(serialized)
 
     if save_path:
         target = Path(save_path).expanduser()
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            serialized + "\n",
             encoding="utf-8",
         )
 

@@ -28,6 +28,7 @@ def _duration(start, end):
 
 class Timings:
     def __init__(self):
+        self.measured: set[str] = set()
         self.values = dict.fromkeys([
             *HTTP_STAGES.values(), "other_http_ms", "config_ms", "prepare_ms",
             "first_query_delay_ms", "poll_sleep_ms", "retry_wait_ms",
@@ -40,6 +41,7 @@ class Timings:
         try:
             yield
         finally:
+            self.measured.add(key)
             self.values[key] += (time.perf_counter() - start) * 1000
 
     def request(self, path):
@@ -47,17 +49,23 @@ class Timings:
         return self.stage(HTTP_STAGES.get(path, "other_http_ms"))
 
     def merge(self, other):
+        self.measured.update(other.measured)
         for key, value in other.values.items():
             self.values[key] += value
 
-    def snapshot(self, payload):
+    def snapshot(self, payload, *, compact=False):
         data = payload.get("data")
         job = data.get("job") if isinstance(data, dict) else None
         if not isinstance(job, dict):
             job = {}
-        return {
+        values = {
             **{k: round(v, 3) for k, v in self.values.items()},
             "total_ms": payload["elapsed_ms"],
             "robot_queue_ms": _duration(job.get("createTime"), job.get("startTime")),
             "robot_run_ms": _duration(job.get("startTime"), job.get("endTime")),
         }
+        if compact:
+            keep = self.measured | {"total_ms", "robot_run_ms", "robot_queue_ms",
+                                    "http_request_count", "poll_count"}
+            return {k: v for k, v in values.items() if k in keep and v is not None}
+        return values

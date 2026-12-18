@@ -1,8 +1,18 @@
 # 输出契约与退出码
 
-> 命令中的 `$PY` / `$SKILL_DIR` 见 `SKILL.md`「前置约定」；不要 `cd` 到技能目录执行。
+> 命令中的 `$PY` 指 Python 3.10+ 解释器，`$SKILL_DIR` 指本技能目录；不要 `cd` 到技能目录执行。
 
-所有命令的 stdout **只有一条 JSON**。日志、进度、人读提示一律写 stderr，避免污染机器解析。
+默认 json 和 compact 的 stdout 各含一条 JSON。text 供人阅读。日志、进度、人读提示一律写 stderr，避免污染机器解析。
+
+## 精简模式
+
+`--format compact` 返回单行 JSON，固定有 `schema_version`、`ok`、`command`、`data`。失败保留 `error`、恢复标识和原因，异常任务详情仍在 `data.job`。预览带 `dry_run=true`，保留请求结构并始终脱敏。决策警告即使传 `--quiet` 也保留。保存时写入同样的精简结果。
+
+- `job prepare` 直接读取 data 下的 base_url、appId、可用的 appName、mode、accountName 或 robotGroupUuid、queueIfBusy、params、idempotentUuid 以及设置的优先级、超时、执行范围。
+- `job start` 返回提交状态、幂等信息、jobUuid 和调度结果。等待成功或 `job query` 成功时直接读取 data.status、时间、备注和 outputs。嵌套的 robotParams.outputs 会提升到 outputs，两处值不同时同时保留。业务输出无长度限制。
+- `robot info` 保留账号、设备 UUID、状态、在线、空闲和备注。推荐与忙碌候选保留账号、状态和成功次数。
+- `config init` 显示路径、范围和创建结果，`config show` 显示地址、凭据是否配置、来源及隔离信息。`auth check` 和 `auth token` 精简模式仅提供有效期及来源等信息。完整令牌只用原 json 或 text 管道，禁止保存。
+- 计时仅保留发生过的阶段、有效的服务端时长和计数器。实测为 0 仍显示，未开启 `--timing` 无法事后补测。下文完整结构适用于默认 json。
 
 ## 1. 成功结构
 
@@ -130,3 +140,20 @@ YD_ACCESS_TOKEN="$TOKEN" "$PY" "$SKILL_DIR/scripts/yd.py" job query --job-uuid <
 | robot_queue_ms / robot_run_ms | 服务端创建到开始、开始到结束的时间差，受时间戳精度限制 |
 
 各耗时单位为毫秒。并行阶段可能重叠，服务端耗时独立展示，不能直接求和。
+
+## 列表选择与完整性
+
+`app list`、`account list`、`app runs`、`robot tasks` 支持以下选项。精简模式默认采用各命令常用字段，默认 json 和 text 在未使用新选项时保持原结构。显式选择后 text 显示带缩进的结果数据，`--save` 保存 JSON。
+
+| 选项 | 行为 |
+|---|---|
+| `--fields appId,appName` | 仅选择白名单中的顶层字段，完整名单用对应命令 `--help` 查看。与 `--summary` 互斥。字段无效在请求前退出 2。 |
+| `--size N` | 接口页大小，最大 100。默认只请求一页。 |
+| `--all --max-pages N` | 沿同一方向继续，最多 N 页，默认上限 50。 |
+| `--limit N` | 仅返回前 N 条明细，正整数。达到上限不再主动请求下一页。 |
+| `--summary` | 返回实际参与统计的 counted 及分类计数，无 items。统计全部已拉取记录，同传 limit 时标记 limitIgnored=true。 |
+| `--offset N` | 续读时按 resume.offset 跳过起始页已展示的记录，0 起算，小于页大小。 |
+
+`total` 取服务端总数，只有从头查到结尾时才能用拉取记录数推断，无法推断时为 null。明细用 `returned`。`complete=false` 和 `truncated=true` 表示当前结果未覆盖筛选范围的全部记录。汇总的 `scope` 给出查询起点、页大小、实际页数及适用的方向或偏移。`reason` 标记存在后页、达到限制、游标异常、缺失数据、总数不一致或非起始位置等原因。枚举外的值计入 unknown。切勿把部分汇总当全量。
+
+**续读以 resume 为准**。保持相同筛选、排序、方向和页大小。`page` 对应 `--page`，`minId` 对应 `--min-id`，`cursorId` 对应 `--cursor-id`（null 时省略），`direction` 对应 `--direction`。仅当 resume 含 `offset` 时才传 `--offset`，否则从该页第一条开始。页中截断会重取当前页，原始 cursor 仅描述服务端页边界。若没有有效续查位置，检查 reason，切勿猜测游标。跨请求期间数据可能变化，核对记录 ID，完整统计优先在一次调用中使用 `--all --summary`。

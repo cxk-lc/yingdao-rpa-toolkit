@@ -1,6 +1,6 @@
 # RPA 企业账号列表
 
-> 命令中的 `$PY` / `$SKILL_DIR` 见 `SKILL.md`「前置约定」；不要 `cd` 到技能目录执行。
+> 命令中的 `$PY` 指 Python 3.10+ 解释器，`$SKILL_DIR` 指本技能目录；不要 `cd` 到技能目录执行。
 
 对应接口文档 **2.2 查询RPA企业账号列表**：`GET /oapi/rpa/user/v1/list`。
 
@@ -84,3 +84,7 @@
 - `accountTypes` 在 URL 中以重复参数传递（`accountTypes=basic&accountTypes=senior`）。
 - 返回结果含手机号等个人信息，属于敏感数据：不要写入公开文档、日志或无关的共享位置。
 - 账号类型：`basic` 基础账号、`senior` 高级账号。
+
+## 精简查询
+
+`account list --keyword 示例 --format compact` 默认只显示 loginAccount、name、accountType。用 `--summary --all` 按 basic、senior 和 unknown 汇总。手机号不在可选字段内。详见[列表续查](output-contract.md#列表选择与完整性)。

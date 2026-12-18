@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yingdao-rpa-toolkit"
-version = "0.1.4"
+version = "0.1.5"
 description = "影刀 RPA 开放 API 命令行工具包（WorkBuddy Skill，运行时零第三方依赖）"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "tiktoken==0.14.0"]
 
 [project.scripts]
 yd = "yingdao_rpa.cli:main"

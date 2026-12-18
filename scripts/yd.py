@@ -25,6 +25,9 @@ try:  # Windows 控制台默认不是 UTF-8，先统一编码
 except Exception:  # pragma: no cover - 极老终端不支持
     pass
 
+if "--dry-run" in sys.argv:
+    sys.dont_write_bytecode = True
+
 from yingdao_rpa.cli import main  # noqa: E402
 
 if __name__ == "__main__":

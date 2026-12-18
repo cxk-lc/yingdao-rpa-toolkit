@@ -323,7 +323,7 @@ def poll_job(
                 raise
             break
         status = str(job.get("status") or "")
-        logger.info("轮询任务 %s：第 %d 次，状态=%s", job_uuid, attempts, status or "unknown")
+        logger.info("轮询任务第 %d 次，状态=%s", attempts, status if status in APP_STATUS_NAMES else "unknown")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
@@ -437,6 +437,10 @@ def run_start(args: argparse.Namespace, runtime: Runtime) -> dict:
     }
     if dispatch:
         result["dispatch"] = dispatch
+    elif getattr(args, "format", None) == "compact":
+        result["robotGroupUuid"] = body["robotClientGroupUuid"]
+        if "executeScope" in body:
+            result["executeScope"] = body["executeScope"]
 
     def mark_sending() -> None:
         # 仅标记启动请求，不包含在此之前的鉴权和调度查询。

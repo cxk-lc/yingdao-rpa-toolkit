@@ -15,7 +15,7 @@ import sys
 import time
 from typing import Any, Sequence
 
-from . import __version__
+from . import __version__, projection
 from .client import YingDaoClient
 from .commands import register_all
 from .commands.common import build_common
@@ -74,10 +74,16 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
     args: argparse.Namespace | None = None
     clean = redact_diagnostics
+    # 参数解析失败时仍遵守显式指定的单行 JSON 格式。
+    fmt = "compact" if "--format=compact" in argv_list or any(
+        pair == ("--format", "compact") for pair in zip(argv_list, argv_list[1:])
+    ) else "json"
     timing = Timings() if "--timing" in argv_list else None
 
     try:
         args = parser.parse_args(argv_list)
+        fmt = args.format
+        projection.validate(args)
         if args.dry_run and (args.save is not None or args.log_file is not None):
             raise ParamError("--dry-run 不写盘，不能与 --save 或 --log-file 同用")
         if args.command == "auth token" and args.save:
@@ -105,16 +111,20 @@ def main(argv: list[str] | None = None) -> int:
             client=client,
             dry_run=args.dry_run,
             quiet=args.quiet,
-            show_secrets=bool(getattr(args, "show_secrets", False)),
+            show_secrets=bool(args.show_secrets and fmt != "compact"),
         )
         logger.debug("生效配置：%r", config)
 
         result: dict[str, Any] = args.handler(args, runtime) or {}
         exit_code = int(result.get("exit_code", 0))
+        if projection.enabled(args):
+            result["data"] = projection.project(args, clean(result["data"]), result.get("window"))
+        elif fmt == "compact" and args.dry_run and result.get("data", {}).get("kind") == "request_preview":
+            result["data"] = clean(result["data"])
         payload = make_success(
             command=str(args.command),
             data=result.get("data"),
-            warnings=[] if args.quiet else list(result.get("warnings") or []),
+            warnings=[] if args.quiet and fmt != "compact" else list(result.get("warnings") or []),
             meta=normalize_meta(result.get("meta") or client.last_meta.to_dict()),
             started_at=started_at,
             elapsed_ms=int((time.perf_counter() - started) * 1000),
@@ -150,19 +160,25 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if timing:
-        payload["timings"] = timing.snapshot(payload)
+        payload["timings"] = timing.snapshot(payload, compact=fmt == "compact")
     if not payload["ok"]:
+        if fmt == "compact" and args and args.command == "job query" and args.job_uuid.strip():
+            payload["data"] = {"jobUuid": args.job_uuid, **(payload["data"] or {})}
+        if fmt == "compact" and args and args.command == "job start" and args.idempotent_uuid:
+            payload["data"].setdefault("idempotentUuid", args.idempotent_uuid)
         payload["error"] = clean(payload["error"])
         payload["data"] = clean(payload["data"])
         info = payload["error"]
         print(f"✗ [{info['type']}] {info['message']}", file=sys.stderr)
         if info["hint"]:
             print(f"  提示：{info['hint']}", file=sys.stderr)
-    elif args.command.startswith("job ") and not args.dry_run:
-        # 运行结果也可能包含原始输入参数，避免在 --save 时写出敏感值。
-        payload["data"] = clean(payload["data"])
+    elif args.command not in ("config show", "config init", "auth token", "auth check") and not args.dry_run:
+        # 列表、备注和业务输出都可能回显凭据，在筛选和保存之前清理。
+        if not projection.enabled(args):
+            payload["data"] = clean(payload["data"])
+        payload["warnings"] = clean(payload["warnings"])
+        payload["meta"] = clean(payload["meta"])
 
-    fmt = getattr(args, "format", "json") if args is not None else "json"
     save_path = getattr(args, "save", None) if args is not None else None
     if getattr(args, "command", "") == "auth token" or getattr(args, "dry_run", False):
         save_path = None

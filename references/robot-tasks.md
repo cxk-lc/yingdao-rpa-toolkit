@@ -1,6 +1,6 @@
 # 机器人任务队列与历史记录
 
-> 命令中的 `$PY` / `$SKILL_DIR` 见 `SKILL.md`「前置约定」；不要 `cd` 到技能目录执行。
+> 命令中的 `$PY` 指 Python 3.10+ 解释器，`$SKILL_DIR` 指本技能目录；不要 `cd` 到技能目录执行。
 
 对应接口文档 **4.1 查询机器人任务队列**：`POST /oapi/dispatch/v2/job/list`。
 
@@ -83,3 +83,7 @@
 - `robotUuid` 是**应用 uuid**，与 `job start --app-id` 一致；不要拿机器人 uuid 填这里。
 - 机器人 uuid 可通过 `robot info` 的返回或机器人列表接口获取；本工具暂未提供机器人全量列表。
 - 历史记录可能很多，优先用时间范围与状态筛选，再配合 `--size 100`。
+
+## 精简查询
+
+`robot tasks --all --summary --format compact` 按 status 统计。明细用 `--fields jobUuid,status --limit 5`。遇到页内截断时依照 resume 的 direction、cursorId、size、offset 继续，直接跳到页尾的 nextId 或 preId 会漏记录。详见[输出契约](output-contract.md#列表选择与完整性)。

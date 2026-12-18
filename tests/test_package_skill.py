@@ -41,6 +41,12 @@ def test_package_skill_is_lean(tmp_path):
     assert "SKILL.md" in relative
     assert "scripts/yd.py" in relative
     assert "references/auth.md" in relative
+    assert {"scripts/yingdao_rpa/compact.py", "scripts/yingdao_rpa/projection.py",
+            "references/job-dispatch.md"} <= relative
+    assert not any("tiktoken" in name for name in names)
+    with zipfile.ZipFile(output) as archive:
+        requirements = archive.read("yingdao-rpa-toolkit/requirements.txt").decode("utf-8")
+    assert all(not line.strip() or line.lstrip().startswith("#") for line in requirements.splitlines())
     assert "config.example.json" in relative
 
     top_level = {name.split("/")[0] for name in relative}
@@ -76,10 +82,16 @@ def test_package_skill_is_lean(tmp_path):
 
     def invoke(*args):
         return subprocess.run(
-            [sys.executable, str(install / "scripts/yd.py"), *args],
+            [sys.executable, "-S", str(install / "scripts/yd.py"), *args],
             cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=10,
         )
 
+    before = set(tmp_path.rglob("*"))
+    preview = invoke("app", "list", "--fields", "appId,appName", "--limit", "2",
+                     "--dry-run", "--format", "compact", "--timing")
+    assert preview.returncode == 0 and len(preview.stdout.splitlines()) == 1
+    assert json.loads(preview.stdout)["timings"]["http_request_count"] == 0
+    assert before == set(tmp_path.rglob("*"))
     version = invoke("--version").stdout.strip().split()[-1]
     assert f'version: "{version}"' in (install / "SKILL.md").read_text(encoding="utf-8")
     preview = invoke("robot", "recommend", "--app-id", "demo", "--dry-run")
@@ -105,3 +117,17 @@ def test_package_skill_is_lean(tmp_path):
     delayed = invoke(*start, "--wait", "--first-query-delay", "5", "--timing")
     assert delayed.returncode == 0 and json.loads(delayed.stdout)["timings"]["poll_count"] == 0
     assert not (tmp_path / ".yingdao").exists()
+
+
+def test_packaging_rejects_nested_local_files(tmp_path):
+    import pytest
+    from tools.package_skill import REQUIRED, _verify
+
+    output = tmp_path / "invalid.zip"
+    for invalid in ("scripts/.env.local", "scripts/.yingdao/config.json", "references/tests/test.md",
+                    "scripts/yingdao_rpa/config.json", "references/notes.log"):
+        with zipfile.ZipFile(output, "w") as bundle:
+            for name in [*REQUIRED, invalid]:
+                bundle.writestr("yingdao-rpa-toolkit/" + name, "")
+        with pytest.raises(SystemExit):
+            _verify(output, "yingdao-rpa-toolkit")

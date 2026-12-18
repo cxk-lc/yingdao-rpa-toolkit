@@ -21,6 +21,9 @@ def _application(name: str, runtime: Runtime) -> dict[str, Any]:
     result = app.run_list(options, runtime)
     if result.get("warnings"):
         raise PreconditionError("应用结果超过查询上限，请提供应用 ID")
+    total = app._to_int(result["data"]["page"].get("total"))
+    if total is not None and total != result["data"]["count"]:
+        raise PreconditionError("应用结果不完整，请提供应用 ID")
     candidates = {}
     for row in result["data"]["items"]:
         if row.get("appName") != name:

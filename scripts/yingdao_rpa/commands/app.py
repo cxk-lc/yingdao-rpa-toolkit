@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from ..errors import ParamError
+from ..projection import Window, add_options, more_pages
 from ..runtime import Runtime
 from ..utils import parse_datetime_text
 from .job import APP_STATUS_NAMES
@@ -32,6 +33,7 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
     listing.add_argument("--size", type=int, help=f"每页条数，默认 {DEFAULT_PAGE_SIZE}，最大 {MAX_PAGE_SIZE}")
     listing.add_argument("--all", action="store_true", help="自动翻页拉取全部结果")
     listing.add_argument("--max-pages", type=int, help=f"--all 时最多拉取页数，默认 {DEFAULT_MAX_PAGES}")
+    add_options(listing, "app list", DEFAULT_PAGE_SIZE)
     listing.set_defaults(handler=run_list, command="app list")
 
     runs = actions.add_parser("runs", parents=[common], help="查询应用运行记录")
@@ -42,6 +44,7 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
     runs.add_argument("--size", type=int, help=f"每页条数，默认 {DEFAULT_PAGE_SIZE}，最大 {MAX_PAGE_SIZE}")
     runs.add_argument("--all", action="store_true", help="按 minId 游标自动翻页")
     runs.add_argument("--max-pages", type=int, help=f"--all 时最多拉取页数，默认 {DEFAULT_MAX_PAGES}")
+    add_options(runs, "app runs", DEFAULT_PAGE_SIZE)
     runs.set_defaults(handler=run_runs, command="app runs")
 
 
@@ -201,18 +204,22 @@ def run_list(args: argparse.Namespace, runtime: Runtime) -> dict:
         page_body["page"] = str(current)
         payload = runtime.client.request("POST", APP_LIST_PATH, body=page_body)
         rows = _rows(payload)
-        items.extend(rows)
+        window = Window.collect(current, items, rows)
         page_info = _page_info(payload)
         fetched_pages += 1
 
-        total_pages = _to_int(page_info.get("pages"))
-        if total_pages is not None:
-            if current >= total_pages:
-                break
-        elif len(rows) < size:
+        if window.reached_limit(args):
+            break
+        covered = (page - 1) * size + len(items)
+        if not more_pages(page_info, current, len(rows), size, covered):
+            break
+        if not rows:
+            window.stop = "empty_page"
+            warnings.append("分页结果不完整，空页仍有后续记录")
             break
 
         if fetched_pages >= max_pages:
+            window.stop = "max_pages"
             warnings.append(f"已达到 --max-pages={max_pages}，剩余页未拉取")
             break
         current += 1
@@ -227,6 +234,7 @@ def run_list(args: argparse.Namespace, runtime: Runtime) -> dict:
     }
     return {
         "data": result,
+        "window": window,
         "warnings": warnings,
         "meta": runtime.client.last_meta.to_dict(),
     }
@@ -294,6 +302,7 @@ def run_runs(args: argparse.Namespace, runtime: Runtime) -> dict:
     warnings: list[str] = []
     seen: set[str] = set()
     cursor = min_id
+    visited = {cursor}
     last_max_id = min_id
     fetched_pages = 0
 
@@ -305,33 +314,28 @@ def run_runs(args: argparse.Namespace, runtime: Runtime) -> dict:
         page_info = _page_info(payload)
         fetched_pages += 1
 
-        new_count = 0
-        for row in rows:
-            key = str(row.get("id") if row.get("id") is not None else row.get("runRecordId"))
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(row)
-            new_count += 1
-
-        if not rows or len(rows) < size:
-            last_max_id = _max_id(rows) or cursor
+        window = Window.collect(cursor, items, rows, seen=seen, fallback="runRecordId")
+        if window.reached_limit(args):
+            last_max_id = _max_id(rows)
             break
 
         current_page = _to_int(page_info.get("page"))
-        total_pages = _to_int(page_info.get("pages"))
-        if current_page is not None and total_pages is not None and current_page >= total_pages:
+        covered = len(items) if min_id == 0 else None
+        if not rows or not more_pages(page_info, current_page, len(rows), size, covered):
             last_max_id = _max_id(rows) or cursor
             break
 
         next_cursor = _max_id(rows)
         last_max_id = next_cursor
-        if next_cursor == cursor or new_count == 0:
+        if next_cursor in visited or not window.indices or not next_cursor:
+            window.stop = "cursor_stalled"
             warnings.append("运行记录游标未前进，已停止，避免重复拉取")
             break
         if fetched_pages >= max_pages:
+            window.stop = "max_pages"
             warnings.append(f"已达到 --max-pages={max_pages}，剩余记录未拉取")
             break
+        visited.add(next_cursor)
         cursor = next_cursor
 
     result = _run_result(items, page_info, body, next_min_id=last_max_id)
@@ -344,6 +348,7 @@ def run_runs(args: argparse.Namespace, runtime: Runtime) -> dict:
     }
     return {
         "data": result,
+        "window": window,
         "warnings": warnings,
         "meta": runtime.client.last_meta.to_dict(),
     }

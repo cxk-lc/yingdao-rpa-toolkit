@@ -3,7 +3,7 @@
 把影刀开放 API 封装成 **WorkBuddy 技能 + 命令行工具**：用一条命令触发 RPA 应用运行，并拿回可解析的结果。
 
 - 运行时**零第三方依赖**（Python 3.10 标准库 `urllib` / `argparse` / `logging`）。
-- stdout 永远是一条 JSON；日志与提示只走 stderr。
+- 默认输出完整 JSON，AI 日常使用 `--format compact` 输出单行 JSON。日志与提示只走 stderr。
 - 固定退出码语义，便于 AI 与脚本判断下一步。
 - 以 `SKILL.md` 作为技能入口，可直接拷进 `~/.workbuddy/skills/`。
 
@@ -17,7 +17,7 @@
 ├── USAGE.md                 # 使用说明：命令行逐条详解 + 自然语言调用
 ├── pyproject.toml           # 包元数据；pip install -e . 后可用 yd 命令
 ├── requirements.txt         # 运行时依赖（空）
-├── requirements-dev.txt     # pytest
+├── requirements-dev.txt     # pytest、tiktoken（仅开发）
 ├── config.example.json      # 配置样例
 ├── .env.example             # 环境变量样例
 ├── docs/
@@ -35,9 +35,12 @@
 │       ├── transport.py     # HTTP 传输层
 │       ├── config.py        # 四层配置合并与校验
 │       ├── errors.py        # 异常体系 ↔ 退出码
+│       ├── compact.py       # 各命令精简字段
+│       ├── projection.py    # 列表选择、续查与汇总
 │       ├── logging_setup.py # stderr 日志
 │       └── output.py        # stdout JSON 契约
 ├── references/
+│   ├── job-dispatch.md      # 调度参数、分组与恢复
 │   ├── auth.md              # 配置与鉴权排查
 │   ├── account-list.md      # RPA 企业账号列表与筛选
 │   ├── app-list.md          # 应用列表与应用运行记录
@@ -87,9 +90,9 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 # 5.4 查机器人任务队列 / 历史 job
 "$PY" scripts/yd.py robot tasks --status error,finish --all
 
-# 6. 真实启动并拿 jobUuid（也可不传 token，让命令自行用凭据换取）
+# 6. 获得明确授权并核对上述指定账号预览后，复用该次幂等标识
 "$PY" scripts/yd.py job start --app-id <appId> --account-name <机器人名> \
-  --param 月份=2026-10
+  --param 月份=2026-10 --idempotent-uuid "<预览中的 UUID>"
 
 # 7. 查询结果；--wait 轮询到终态
 "$PY" scripts/yd.py job query --job-uuid <jobUuid> --wait
@@ -120,14 +123,14 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 
 已明确要执行并且目标、参数、范围清楚时，按下面两步处理。状态、推荐、比较、历史查询沿用各自只读命令。仅预览时给命令加 `--dry-run`，禁止真实查询。
 
-1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --timing`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
-2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --timing`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
+1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --format compact`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
+2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --format compact`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
 
-`job prepare` 的 `data.request` 是启动请求的干跑预览，准备阶段本身允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
+精简模式在 `data` 下直接给出 `base_url`、`appId`、`accountName` 或分组、脱敏参数和 `idempotentUuid`。默认 JSON 的预览在 `data.request`。准备阶段允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
 
-需要核对耗时时读取两次返回的顶层 `timings`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
+分析耗时或验收时提前为两条命令加 `--timing`，再读取顶层 `timings`。完整诊断用 `--format json --timing --debug`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
 
-## 命令清单（v0.1.4）
+## 命令清单（v0.1.5）
 
 | 命令                                                                                  | 作用                              |
 | ----------------------------------------------------------------------------------- | ------------------------------- |
@@ -145,7 +148,18 @@ PY="D:/Program Files/miniconda3/envs/python_3_10/python.exe"
 | `job start --app-id ... [--account-name ... \| --robot-group-uuid ... \| --auto-robot] [--queue-if-busy] ...` | 启动一次应用运行；无显式或默认目标时自动选空闲机器人，忙碌时返回决策请求 |
 | `job query --job-uuid ... [--wait]`                                                 | 查询运行状态与输出参数                     |
 
-全局参数：`--timing`、`--dry-run`、`--format json|text`、`--save <file>`、`--access-token <token>`、`--debug`、`--log-file <file>`、`--timeout`。
+全局参数：`--timing`、`--dry-run`、`--format json|text|compact`、`--save <file>`、`--access-token <token>`、`--debug`、`--log-file <file>`、`--timeout`。
+
+## 控制列表返回量
+
+`app list`、`account list`、`app runs` 和 `robot tasks` 可用 `--fields` 指定字段，`--limit` 控制显示条数，`--summary` 直接统计。详见[输出契约](references/output-contract.md#列表选择与完整性)。
+
+```bash
+python scripts/yd.py app list --fields appId,appName --limit 5 --format compact
+python scripts/yd.py robot tasks --all --summary --format compact
+```
+
+完整性以 `complete` 为准，未知总数显示 null。续查按 `resume` 保留原筛选和页大小，页内截断还要传 `--offset`。
 
 ## 安全使用
 
@@ -257,10 +271,12 @@ YD_ACCESS_TOKEN="$TOKEN" "$PY" scripts/yd.py job query --job-uuid <uuid>
 ## 测试
 
 ```bash
+"$PY" -m pip install -r requirements-dev.txt
 "$PY" -m pytest -q
+"$PY" tools/check_token_budget.py
 ```
 
-测试全部离线：使用假传输层，不触网、不需要真实凭据。真实鉴权与启动属于人工验收项。
+接口测试使用模拟传输，无需真实凭据。首次运行分词检查时 tiktoken 可能需要下载 o200k_base 词表，缓存后可离线复测。固定样例的计量方法见[分词基准](docs/token-baseline-v0.1.4.md)。真实会话用量需单独统计。
 
 ## 作为技能安装
 

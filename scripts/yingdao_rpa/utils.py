@@ -107,15 +107,19 @@ def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
 
 def redact_diagnostics(value: Any, secrets: tuple[str, ...] = ()) -> Any:
     """同时处理结构化字段与接口备注、错误消息等自由文本。"""
-    def clean(item: Any) -> Any:
+    def clean(item: Any, *, business: bool = False) -> Any:
         if isinstance(item, dict):
-            return {
-                key: v if key in {"submissionStatus", "jobUuid", "idempotentUuid", "kind", "type", "reason", "status"}
-                else clean(v)
-                for key, v in item.items()
-            }
+            result = {}
+            for key, v in item.items():
+                # 业务输出可以任意命名，不能用 status、reason 等控制字段绕过脱敏。
+                nested = business or key in {"outputs", "result", "inputs", "params", "items"}
+                preserve = not nested and key in {
+                    "submissionStatus", "jobUuid", "idempotentUuid", "kind", "type", "reason", "status",
+                }
+                result[key] = v if preserve and isinstance(v, str) else clean(v, business=nested)
+            return result
         if isinstance(item, list):
-            return [clean(v) for v in item]
+            return [clean(v, business=business) for v in item]
         if isinstance(item, str):
             return redact_text(item, secrets)
         return item

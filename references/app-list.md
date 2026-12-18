@@ -1,6 +1,6 @@
 # 应用列表与运行记录
 
-> 命令中的 `$PY` / `$SKILL_DIR` 见 `SKILL.md`「前置约定」；不要 `cd` 到技能目录执行。
+> 命令中的 `$PY` 指 Python 3.10+ 解释器，`$SKILL_DIR` 指本技能目录；不要 `cd` 到技能目录执行。
 
 对应接口文档：
 
@@ -99,3 +99,10 @@
 - 运行记录包含 `userName`、应用名等业务信息，按需展示。
 - `app list` 可用来找 `appId`，再交给 `app runs` 或 `job start`。
 - `--all` 达到 `--max-pages` 时返回 `warnings`，不会静默截断。
+
+## 精简查询
+
+- `app list --fields appId,appName --limit 5 --format compact` 仅保留前五个应用的标识与名称。默认精简字段另含 version 和 supportParam。`--summary` 按 supported、unsupported 和 unknown 统计。
+- `app runs --app-id ID --all --summary --format compact` 按 runStatus 统计。明细保留运行标识、名称、状态、时间、备注和输出。跨页读取按返回的 resume.minId、size、offset 续查。
+
+完整性和字段选择见[输出契约](output-contract.md#列表选择与完整性)。

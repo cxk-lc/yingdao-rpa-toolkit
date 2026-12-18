@@ -1,6 +1,6 @@
 # 影刀RPA工具包 · 使用说明
 
-> 适用版本：`yingdao-rpa-toolkit 0.1.4`｜13 条叶子命令｜走云端开放 API，不操作本机影刀客户端
+> 适用版本：`yingdao-rpa-toolkit 0.1.5`｜13 条叶子命令｜走云端开放 API，不操作本机影刀客户端
 > 命令速查见 README「命令清单」；本文讲**怎么用**：先讲怎么用一句话驱动它，再讲命令行逐条怎么敲。
 
 ---
@@ -47,12 +47,12 @@
 
 已明确要执行并且目标、参数、范围清楚时，按下面两步处理。状态、推荐、比较、历史查询沿用各自只读命令。仅预览时给命令加 `--dry-run`，禁止真实查询。
 
-1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --timing`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
-2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --timing`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
+1. 调用 `job prepare --app-name "示例应用" --robot-name "7号" --parallel-lookups --format compact`。也可提供 `--app-id`、完整账号、明确授权的 `--auto-robot` 或分组。带上全部参数与调度选项。程序只读解析名称并生成脱敏的启动请求。检查 `ready`、应用、目标、参数和幂等 UUID。遇到歧义、信息缺失、分页截断或不支持传参时停止，按候选向用户核实。
+2. 明确授权并核对启动预览后，调用 `job start --app-id "<appId>" --account-name "<loginAccount>" --idempotent-uuid "<idempotentUuid>" --wait --format compact`。完整复用原参数来源、优先级、范围及其他调度选项，自动或分组模式须用对应选项替换账号。预览中的占位符或脱敏值不能作为参数提交。已知短任务可加 `--first-query-delay 5`。长任务可去掉 `--wait`，保留 jobUuid 供后续查询。
 
-`job prepare` 的 `data.request` 是启动请求的干跑预览，准备阶段本身允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
+精简模式在 `data` 下直接给出 `base_url`、`appId`、`accountName` 或分组、脱敏参数和 `idempotentUuid`。默认 JSON 的预览在 `data.request`。准备阶段允许只读联网。无需再次查应用、账号、提前查询空闲状态或单独鉴权。若从已知 ID 直接调用 `job start`，首次提交前先运行 `job start --dry-run` 并复用预览 UUID。两种路径都在正式提交时检查指定机器人，忙碌不自动排队或改派。每次独立运行使用新的 UUID，已提交只查原任务。
 
-需要核对耗时时读取两次返回的顶层 `timings`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
+分析耗时或验收时提前为两条命令加 `--timing`，再读取顶层 `timings`。完整诊断用 `--format json --timing --debug`。并行请求有重叠，服务端排队与运行时间也可能位于本地等待期间。详细口径见 [输出契约](references/output-contract.md)。
 
 ## 2. 准备：配置与凭据
 
@@ -220,7 +220,7 @@ YD auth check
 > 位置有讲究：项目级配置靠「从当前目录向上找 `.yingdao/config.json`」，所以要在**你自己的项目目录**里执行，别 `cd` 到别处。  
 > `pip install -e .` 之后可以省掉前缀，直接用 `yd` 命令。
 
-### 4.2 十一条命令速查
+### 4.2 十三条命令速查
 
 ```bash
 YD config init [--scope project|user] [--force]
@@ -241,6 +241,7 @@ YD app list [--app-id <appId>] [--app-name 名称] [--owner 账号] [--all]
 YD app runs (--app-id <appId> | --begin-date <日期> --end-date <日期>) \
   [--min-id 0] [--size 30] [--all]
 
+YD job prepare (--app-name <应用名> | --app-id <appId>) [--robot-name <名称>] [--parallel-lookups]
 YD job start --app-id <appId> [--account-name <机器人名> | --robot-group-uuid <uuid> | --auto-robot] \
   [--queue-if-busy] [--param 名称=值[:类型]]... [--params-file 参数.json] [--dry-run]
 
@@ -510,9 +511,9 @@ YD job start --app-id <appId> --auto-robot --param 月份=2026-10 --dry-run
 YD job start --app-id <appId> --account-name "机器人7号@abc" \
   --param 月份=2026-10 --dry-run
 
-# 5. 真跑，拿 jobUuid
+# 5. 获得明确授权并核对预览后，提交同次请求，取得 jobUuid
 YD job start --app-id <appId> --account-name "机器人7号@abc" \
-  --param 月份=2026-10
+  --param 月份=2026-10 --idempotent-uuid "<预览中的 UUID>"
 
 # 6. 查结果（长流程建议分两次查，别让一条命令挂太久）
 YD job query --job-uuid <jobUuid> --wait --interval 30 --max-wait 1800
@@ -527,18 +528,36 @@ YD robot tasks --app-id <appId> --status error,finish
 
 | 开关                                   | 作用                              |
 | ------------------------------------ | ------------------------------- |
-| `--format json\|text`                | `json`（默认，机器读）/ `text`（人读）      |
+| `--format json\|text\|compact` | 完整 JSON（默认）、人读文本或精简单行 JSON      |
 | `--dry-run`                          | 只预览，不发请求，不写盘，与 `--save` 和 `--log-file` 互斥 |
-| `--show-secrets`                     | 预览里输出密钥原文（默认掩码，只在核对密钥时用）        |
-| `--save <path>`                      | 把完整 JSON 另存到文件（`auth token` 禁用） |
+| `--show-secrets`                     | 仅在明确核对时用于 json/text 预览，compact 始终脱敏        |
+| `--save <path>`                      | 将所选结果另存为 JSON（`auth token` 禁用） |
 | `--access-token <token>`             | 直接用传入的 token，优先于 AK/SK          |
 | `--config <path>`                    | 指定配置文件                          |
 | `--base-url <url>` / `--timeout <秒>` | 覆盖 API 域名 / 单次 HTTP 超时          |
 | `--log-file <path>`                  | 把 DEBUG 日志追加写入文件                |
 | `--debug`                            | stderr 打调试日志                    |
-| `--quiet`                            | 不输出 warnings                    |
+| `--quiet`                            | 隐藏常规警告，compact 保留决策警告 |
+| `--timing` | 输出计时。compact 仅显示实测阶段及计数，text 写到 stderr |
 
-### 4.6 输出契约与退出码
+### 4.6 精简输出和续查
+
+日常调度见上文「快速调度」，分组、参数文件和恢复见[详细调度说明](references/job-dispatch.md)。精简模式执行成功时直接看 `data.status` 和 `data.outputs`，失败保留 `error` 和可恢复的任务信息。完整令牌仅通过原有的 json/text 管道传递，compact 只显示有效期和来源等信息。
+
+列表默认取一页。用 `--fields` 从该命令帮助列出的字段中选择，或用 `--summary` 仅看汇总。以下为命令示例，续查值须来自本次返回的 `resume`。
+
+```bash
+YD app list --size 20 --fields appId,appName --limit 5 --format compact
+# 若 resume 为 {"page":1,"size":20,"offset":5}
+YD app list --page 1 --size 20 --offset 5 --fields appId,appName --limit 5 --format compact
+YD account list --all --summary --format compact
+YD app runs --app-id "<appId>" --all --summary --format compact
+YD robot tasks --trigger-begin "2026-12-01" --trigger-end "2026-12-01 23:59:59" --all --summary --format compact
+```
+
+`--limit` 不改变页大小，也不缩小汇总范围。汇总同传 limit 会标记 limitIgnored。若 `complete=false`，请同时报告 counted、scope 和 reason。明细看 returned、truncated，未知总数为 null。任务游标和运行记录续查见[输出契约](references/output-contract.md#列表选择与完整性)。
+
+### 4.7 输出契约与退出码
 
 默认 stdout 是一条 JSON，脚本里 `json.loads` 直接用：
 

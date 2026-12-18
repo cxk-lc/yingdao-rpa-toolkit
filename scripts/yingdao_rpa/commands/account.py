@@ -7,6 +7,7 @@ import argparse
 from typing import Any
 
 from ..errors import ParamError
+from ..projection import Window, add_options, more_pages
 from ..runtime import Runtime
 from ..utils import parse_timestamp
 
@@ -40,6 +41,7 @@ def register(subparsers: argparse._SubParsersAction, common: argparse.ArgumentPa
     listing.add_argument("--size", type=int, help=f"每页条数，默认 {DEFAULT_PAGE_SIZE}，最大 {MAX_PAGE_SIZE}")
     listing.add_argument("--all", action="store_true", help="自动翻页拉取全部结果")
     listing.add_argument("--max-pages", type=int, help=f"--all 时最多拉取页数，默认 {DEFAULT_MAX_PAGES}")
+    add_options(listing, "account list", DEFAULT_PAGE_SIZE)
     listing.set_defaults(handler=run_list, command="account list")
 
 
@@ -157,12 +159,14 @@ def query_accounts(
         rows = _rows(payload)
         items.extend(rows)
 
-        total_pages = _to_int(_page_info(payload).get("pages"))
-        if total_pages is not None:
-            if page >= total_pages:
-                break
-        elif len(rows) < page_size:
+        info = _page_info(payload)
+        if not more_pages(info, page, len(rows), page_size, len(items)):
+            total = _to_int(info.get("total"))
+            if require_complete and total is not None and total != len(items):
+                raise ParamError("账号结果不完整，无法确认唯一性，请指定完整账号")
             break
+        if not rows and require_complete:
+            raise ParamError("账号查询出现空页，无法确认唯一性，请指定完整账号")
         if require_complete and page >= max_pages:
             raise ParamError("账号结果超过查询上限，无法确认唯一性，请指定完整账号")
         page += 1
@@ -245,18 +249,22 @@ def run_list(args: argparse.Namespace, runtime: Runtime) -> dict:
         page_query["page"] = page
         payload = runtime.client.request("GET", ACCOUNT_LIST_PATH, query=page_query)
         rows = _rows(payload)
-        items.extend(rows)
+        window = Window.collect(page, items, rows)
         page_info = _page_info(payload)
         fetched_pages += 1
 
-        total_pages = _to_int(page_info.get("pages"))
-        if total_pages is not None:
-            if page >= total_pages:
-                break
-        elif len(rows) < query["size"]:
+        if window.reached_limit(args):
+            break
+        covered = (query["page"] - 1) * query["size"] + len(items)
+        if not more_pages(page_info, page, len(rows), query["size"], covered):
+            break
+        if not rows:
+            window.stop = "empty_page"
+            warnings.append("分页结果不完整，空页仍有后续记录")
             break
 
         if fetched_pages >= max_pages:
+            window.stop = "max_pages"
             warnings.append(f"已达到 --max-pages={max_pages}，剩余页未拉取")
             break
         page += 1
@@ -271,6 +279,7 @@ def run_list(args: argparse.Namespace, runtime: Runtime) -> dict:
     }
     return {
         "data": result,
+        "window": window,
         "warnings": warnings,
         "meta": runtime.client.last_meta.to_dict(),
     }
